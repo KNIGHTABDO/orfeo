@@ -14,6 +14,7 @@ import { render } from './render/render.mjs';
 import { classify } from './classify.mjs';
 import { planFor } from './director.mjs';
 import { critique, critiqueText } from './critic.mjs';
+import { recentHeroes } from './concepts.mjs';
 
 const log = logger('pipeline');
 const MAX_ATTEMPTS = 3;
@@ -27,6 +28,16 @@ export const variantDir = (job) => path.join(albumDir(job.album_id), `v${job.var
 class Later extends Error {
   constructor(message, minutes, resume) { super(message); this.minutes = minutes; this.resume = resume; }
 }
+
+// The tall stage plate, added to every plan (see layers()).
+export const STAGE_LAYER = { id: 'stage', kind: 'plate', stage: true, provider: 'aistudio-image', blend: 'normal',
+  // The tall is its own scene (like Apple Music's tall artwork): the same photo recomposed for 3:4, subject bigger
+  // and centred, no title text, the world extended above and below. The scene draws it as the whole tall picture.
+  prompt: 'Recompose this exact album cover as a full-frame 3:4 portrait image (1080x1440). Same photo, same '
+    + 'subject, same faces, lighting and colours: keep the main subject unchanged, a little bigger and centred in '
+    + 'the middle of the frame. Remove ALL text, titles, names and logos (paint the background behind them). '
+    + 'Extend the scene naturally above and below (sky, wall, floor, a reflection, the same world) so the whole '
+    + 'frame is one picture. No borders, no frames, no bands, no letterboxing, no letters anywhere.' };
 
 export class Worker {
   constructor(queue, health) {
@@ -144,7 +155,7 @@ export class Worker {
       // Knight looks at the cover and writes the scene himself; if agy is down the template plan follows.
       this.q.progress(job.id, 'Knight is planning the scene', 0.05);
       try {
-        const plan = await planFor(facts, ref, colors, job.note, { signal });
+        const plan = await planFor(facts, ref, colors, job.note, { log: this.q.concepts(), signal });
         this.q.setPlan(job.id, plan);
         this.q.event(job.id, 'info', `Knight's plan: ${plan.idea}`);
         return 'layers';
@@ -158,7 +169,7 @@ export class Worker {
       this.q.progress(job.id, 'waiting for Knight\'s plan', 0.05);
       throw new Later('waiting for Knight\'s plan', 2, 'concept');
     }
-    const plan = normalizePlan(fallbackPlan(facts, colors, job.note), job.album_id);
+    const plan = normalizePlan(fallbackPlan(facts, colors, job.note, recentHeroes(this.q.concepts(), job.album_id)), job.album_id);
     this.q.setPlan(job.id, plan);
     this.q.event(job.id, 'info', `built-in plan: ${plan.idea}`);
     return 'layers';
@@ -168,16 +179,33 @@ export class Worker {
     const plan = JSON.parse(job.plan);
     const ref = path.join(albumDir(job.album_id), 'refs', 'cover.jpg');
     const dir = path.join(variantDir(job), 'layers');
+    // The tall frame is a real composition: a 3:4 plate that extends the cover's world up and down. Without
+    // it the tall output falls back to a full-bleed crop of the square.
+    if (config.tallStage !== false && !plan.layers.some((l) => l.stage) && this.q.layer(job.id, STAGE_LAYER.id)?.state !== 'failed') {
+      plan.layers.push({ ...STAGE_LAYER });
+      this.q.setPlan(job.id, plan);
+    }
     const n = plan.layers.length;
-    for (const [i, layer] of plan.layers.entries()) {
+    for (const [i, layer] of [...plan.layers].entries()) {
       const row = this.q.layer(job.id, layer.id);
       if (row?.state === 'done' && row.file && fs.existsSync(row.file)) continue;   // finished before a restart
       this.q.progress(job.id, `making layers (${i + 1}/${n})`, 0.1 + 0.6 * i / n);
       const ext = layer.kind === 'video' ? 'mp4' : ['shader', 'code'].includes(layer.kind) ? 'json' : 'png';
       const outFile = path.join(dir, `${layer.id}.${ext}`);
       this.q.setLayer(job.id, layer.id, { kind: layer.kind, state: 'working', tries: (row?.tries || 0) + 1 });
-      const r = await makeLayer({ queue: this.q, health: this.health, jobId: job.id, layer, reference: ref,
-        outFile, tall: false, signal, deadline: config.layerDeadlineMinutes * 60_000 });
+      let r;
+      try {
+        r = await makeLayer({ queue: this.q, health: this.health, jobId: job.id, layer, reference: ref,
+          outFile, tall: !!layer.stage, signal, deadline: config.layerDeadlineMinutes * 60_000 });
+      } catch (e) {
+        if (!layer.stage || signal?.aborted) throw e;
+        // The stage is a bonus: without it the tall output is a full-bleed crop, which still works.
+        plan.layers = plan.layers.filter((l) => l.id !== layer.id);
+        this.q.setPlan(job.id, plan);
+        this.q.setLayer(job.id, layer.id, { state: 'failed', error: String(e.message).slice(0, 300) });
+        this.q.event(job.id, 'warn', `tall stage plate failed, the tall output will be a crop: ${String(e.message).slice(0, 160)}`);
+        continue;
+      }
       this.q.setLayer(job.id, layer.id, { state: 'done', provider: r.provider, account: r.account, file: r.file, error: null });
     }
     return 'compositing';
@@ -217,6 +245,11 @@ export class Worker {
       const common = { id: l.id, blend: l.blend || 'normal', opacity: l.opacity ?? 1, kind: l.kind };
       if (l.mask) common.mask = l.mask;
       if (l.params?.bpm) bpms.push(Number(l.params.bpm));
+      if (l.stage && !/\.(png|jpe?g|webp)$/i.test(file)) {
+        // An older stage made by the code fallback is an opaque cover: drawn last it hid every effect.
+        this.q.event(job.id, 'warn', 'tall stage is not a picture: skipped, the tall output is a crop');
+        continue;
+      }
       if (file.endsWith('.code.json')) {
         const c = JSON.parse(fs.readFileSync(file, 'utf8'));
         const code = c.effect === 'custom' ? { code: l.code || c.code } : {};
@@ -229,6 +262,11 @@ export class Worker {
         if (!(a.err < 60)) throw Object.assign(new Error(`layer ${l.id}: the video redrew the cover (match error ${Math.round(a.err)})`), { cls: 'quality' });
         videoLen = Math.max(videoLen, p.duration || 0);
         layers.push({ ...common, type: 'video', file, align: { x: a.x, y: a.y, w: a.w, h: a.h } });
+      } else if (l.stage) {
+        // The plate is a recomposed 3:4 picture (subject bigger, no text), not the cover plus margins: it fills
+        // the whole tall frame. Aligning it on the cover would zoom it to the old framing.
+        const align = { x: 0, y: 0.125, w: 1, h: 0.75 };
+        layers.push({ ...common, type: 'image', file, stage: true, align });
       } else {
         layers.push({ ...common, type: 'image', file });
       }
@@ -276,7 +314,7 @@ export class Worker {
     const facts = albumFacts(job.album_id);
     const plan = JSON.parse(job.plan);
     this.q.progress(job.id, 'Knight is watching the render', 0.95);
-    const c = await critique(dir, ref, facts, plan, { signal, passScore: config.criticPassScore });
+    const c = await critique(dir, ref, facts, plan, { signal, passScore: config.criticPassScore, log: this.q.concepts() });
     const n = (fs.existsSync(triesDir) ? fs.readdirSync(triesDir).filter((d) => /^\d+$/.test(d)).length : 0) + 1;
     const tryDir = path.join(triesDir, String(n));
     fs.mkdirSync(tryDir, { recursive: true });
@@ -284,19 +322,27 @@ export class Worker {
     fs.writeFileSync(path.join(tryDir, 'plan.json'), JSON.stringify(plan, null, 2));
     fs.writeFileSync(path.join(tryDir, 'critique.json'), JSON.stringify(c, null, 2));
     this.q.event(job.id, c.ok ? 'info' : 'warn', `critic, try ${n}: ${c.score}/10${c.problems.length ? ' - ' + c.problems.slice(0, 3).join('; ') : ''}`.slice(0, 600));
+    this.q.setConcept(plan.conceptId, { score: c.score });
     if (!c.ok && n < TRIES) {
+      // Self-healing. A near miss gets a revision (same concept, fixes). A weak score, a repeat or a second failure
+      // means the idea itself is wrong: the concept is rejected (logged, banned for this album) and Knight
+      // rethinks from the album up, with a different idea and a different hero technique.
+      const rethink = c.score <= 4 || n >= 2 || (c.flags || []).some((f) => ['repeat', 'generic_effect', 'off_album'].includes(f));
       try {
-        this.q.progress(job.id, 'Knight is revising the scene', 0.96);
+        this.q.progress(job.id, rethink ? 'Knight is rethinking the idea' : 'Knight is revising the scene', 0.96);
         const colors = await palette(ref).catch(() => []);
-        const next = await planFor(facts, ref, colors, job.note, { critique: critiqueText(c), previousPlan: stripPlan(plan), signal });
+        if (rethink) this.q.setConcept(plan.conceptId, { state: 'rejected' });
+        const next = await planFor(facts, ref, colors, job.note, rethink
+          ? { critique: critiqueText(c), rethink: plan, log: this.q.concepts(), signal }
+          : { critique: critiqueText(c), previousPlan: stripPlan(plan), log: this.q.concepts(), signal });
         this.reuseLayers(job.id, plan, next);
         this.q.setPlan(job.id, next);
-        this.q.event(job.id, 'info', `Knight's revision ${n}: ${next.idea}`);
+        this.q.event(job.id, 'info', `Knight's ${rethink ? 'new idea' : 'revision'} ${n}: ${next.concept || next.idea}`);
         this.q.setState(job.id, 'layers', { progress: 0.1, step: 'layers' });
         return 'layers';
       } catch (e) {
         if (signal?.aborted) throw e;
-        this.q.event(job.id, 'warn', `revision failed (${String(e.message).slice(0, 160)}); keeping the best try`);
+        this.q.event(job.id, 'warn', `${rethink ? 'rethink' : 'revision'} failed (${String(e.message).slice(0, 160)}); keeping the best try`);
       }
     }
     // Put the best try in place (ties go to the later one).
@@ -312,7 +358,11 @@ export class Worker {
       const p = JSON.parse(fs.readFileSync(path.join(triesDir, best.d, 'plan.json'), 'utf8'));
       this.q.setPlan(job.id, p);
     }
-    if (best) this.q.event(job.id, 'info', `best try: ${best.d} (${best.score}/10)`);
+    if (best) {
+      const p = JSON.parse(fs.readFileSync(path.join(triesDir, best.d, 'plan.json'), 'utf8'));
+      this.q.setConcept(p.conceptId, { state: 'published', score: best.score });
+      this.q.event(job.id, 'info', `best try: ${best.d} (${best.score}/10)`);
+    }
     return null;
   }
 
@@ -366,7 +416,7 @@ const TERMINAL = ['published', 'failed', 'blocked', 'retry_later', 'parked', 're
 const ACTIVE_STEP = (s) => (['new', 'concept', 'layers', 'compositing', 'review'].includes(s) ? s : 'new');
 
 /** The plan without bulky bits, for the revision prompt. */
-function stripPlan(p) { const { albumId, by, ...rest } = p; return rest; }
+function stripPlan(p) { const { albumId, by, conceptId, ...rest } = p; return rest; }
 
 function exists(f, min = 1) { try { return fs.statSync(f).size >= min; } catch { return false; } }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

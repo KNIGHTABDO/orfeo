@@ -125,6 +125,12 @@ jobs:
             archive > archive.log 2>&1 || { grep -E "error:" archive.log | sort -u | head -40; tail -20 archive.log; exit 1; }
           mkdir -p Payload
           cp -R build/Orfeo.xcarchive/Products/Applications/Orfeo.app Payload/
+          # Embed entitlements via ad-hoc signature so SideStore/SideSign reads LC_CODE_SIGNATURE
+          # and provisions App Groups (`group.com.knightabdo.knightmusic.<TEAMID>`) on Free Apple IDs.
+          codesign --force --sign - --entitlements OrfeoWidgets/OrfeoWidgets.entitlements Payload/Orfeo.app/PlugIns/OrfeoWidgets.appex
+          codesign --force --sign - --entitlements OrfeoBroadcast/OrfeoBroadcast.entitlements Payload/Orfeo.app/PlugIns/OrfeoBroadcast.appex
+          codesign --force --sign - --entitlements Orfeo/Resources/Orfeo.entitlements Payload/Orfeo.app
+          codesign -d --entitlements :- Payload/Orfeo.app 2>&1 | grep -q "group.com.knightabdo.knightmusic"
           zip -qry Orfeo.ipa Payload
           ls -lh Orfeo.ipa
           git log -1 --pretty=%B | grep -viE '^(co-authored-by|claude-session|\[shots\])' | sed -e 's/ \[shots\]//' > release-notes.txt || true

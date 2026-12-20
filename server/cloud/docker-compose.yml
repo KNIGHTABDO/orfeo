@@ -1,0 +1,203 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      MUSIC_DOMAIN: ${MUSIC_DOMAIN}
+      STUDIO_DOMAIN: ${STUDIO_DOMAIN}
+      KNIGHT_DOMAIN: ${KNIGHT_DOMAIN}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - /srv/orfeo/data/caddy:/data
+      - /srv/orfeo/config/caddy:/config
+    depends_on:
+      - navidrome
+      - orfeo-automix
+      - orfeo-artwork
+      - orfeo-dashboard
+    networks:
+      - orfeo-net
+
+  navidrome:
+    image: deluan/navidrome:latest
+    container_name: navidrome
+    restart: unless-stopped
+    user: "1000:1000"
+    expose:
+      - "4533"
+    environment:
+      ND_SCANSCHEDULE: 5m
+      ND_LOGLEVEL: info
+      ND_SESSIONTIMEOUT: 720h
+      ND_MUSICFOLDER: /music
+      ND_DATAFOLDER: /data
+      ND_ENABLEDOWNLOADS: "true"
+      ND_ENABLECOVERANIMATION: "true"
+      ND_ENABLETRANSCODINGCONFIG: "true"
+      ND_AUTOIMPORTPLAYLISTS: "true"
+      ND_DEFAULTTHEME: Dark
+      ND_UIWELCOMEMESSAGE: Orfeo Cloud
+    volumes:
+      - /srv/orfeo/music:/music
+      - /srv/orfeo/data/navidrome:/data
+    networks:
+      - orfeo-net
+
+  bgutil-pot:
+    image: brainicism/bgutil-ytdlp-pot-provider:latest
+    container_name: bgutil-pot
+    restart: unless-stopped
+    init: true
+    ports:
+      - "127.0.0.1:4416:4416"
+    expose:
+      - "4416"
+    networks:
+      - orfeo-net
+
+  orfeo-automix:
+    build:
+      context: ../..
+      dockerfile: server/cloud/docker/automix.Dockerfile
+    container_name: orfeo-automix
+    restart: unless-stopped
+    expose:
+      - "4534"
+    environment:
+      AUTOMIX_NAVIDROME_DB: /data/navidrome/navidrome.db
+      AUTOMIX_NAVIDROME_URL: http://navidrome:4533
+      AUTOMIX_DATA: /data/automix
+      AUTOMIX_MUSIC_DIR: /music
+      AUTOMIX_PORT: "4534"
+      AUTOMIX_THREADS: "2"
+      AUTOMIX_SCAN_INTERVAL: "15"
+      AUTOMIX_LOG: INFO
+    volumes:
+      - /srv/orfeo/music:/music
+      - /srv/orfeo/data/navidrome:/data/navidrome:ro
+      - /srv/orfeo/data/automix:/data/automix
+    depends_on:
+      - navidrome
+    networks:
+      - orfeo-net
+
+  orfeo-artwork:
+    build:
+      context: ../..
+      dockerfile: server/cloud/docker/artwork.Dockerfile
+    container_name: orfeo-artwork
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4535:4535"
+    expose:
+      - "4535"
+    environment:
+      ORFEO_ARTWORK_PORT: "4535"
+      ORFEO_ARTWORK_HOST: "0.0.0.0"
+      ORFEO_ARTWORK_NAVIDROME_DB: /data/navidrome/navidrome.db
+      ORFEO_ARTWORK_NAVIDROME_URL: http://navidrome:4533
+      ORFEO_ARTWORK_OUTPUT_DIR: /music/.orfeo-artwork
+      ORFEO_ARTWORK_DATA_DIR: /data/artwork
+      ORFEO_ARTWORK_CONFIG_DIR: /config/artwork
+      ORFEO_ARTWORK_PAUSE_ON_BATTERY: "false"
+      ORFEO_ARTWORK_AUTOSCAN: "false"
+      ORFEO_ARTWORK_RENDERER: colab
+      ORFEO_ARTWORK_PUBLIC_URL: https://${MUSIC_DOMAIN}/artwork/v1
+      ORFEO_ARTWORK_AGY: /usr/local/bin/agy
+      ORFEO_ARTWORK_AGY_MODEL: gemini-helium-medium
+      HOME: /home/ubuntu
+    volumes:
+      - /srv/orfeo/music:/music
+      - /srv/orfeo/data/navidrome:/data/navidrome:ro
+      - /srv/orfeo/data/artwork:/data/artwork
+      - /srv/orfeo/config/artwork:/config/artwork
+      - /home/ubuntu/.local/bin/agy:/usr/local/bin/agy:ro
+      - /home/ubuntu/.gemini:/home/ubuntu/.gemini
+    depends_on:
+      - navidrome
+    networks:
+      - orfeo-net
+
+  docker-socket-proxy:
+    image: tecnativa/docker-socket-proxy:latest
+    container_name: docker-socket-proxy
+    restart: unless-stopped
+    expose:
+      - "2375"
+    environment:
+      CONTAINERS: "1"
+      INFO: "1"
+      POST: "1"
+      ALLOW_RESTARTS: "1"
+      EXEC: "0"
+      VOLUMES: "0"
+      IMAGES: "0"
+      NETWORKS: "0"
+      SECRETS: "0"
+      AUTH: "0"
+      SWARM: "0"
+      SERVICES: "0"
+      TASKS: "0"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    networks:
+      - orfeo-net
+
+  orfeo-dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: ../docker/dashboard.Dockerfile
+    container_name: orfeo-dashboard
+    restart: unless-stopped
+    expose:
+      - "8080"
+    environment:
+      MUSIC_DOMAIN: ${MUSIC_DOMAIN}
+      STUDIO_DOMAIN: ${STUDIO_DOMAIN}
+      KNIGHT_DOMAIN: ${KNIGHT_DOMAIN}
+      NAVIDROME_URL: http://navidrome:4533
+      NAVIDROME_ADMIN_USER: ${NAVIDROME_ADMIN_USER}
+      NAVIDROME_ADMIN_PASS: ${NAVIDROME_ADMIN_PASS}
+      NAVIDROME_DB: /data/navidrome/navidrome.db
+      AUTOMIX_URL: http://orfeo-automix:4534
+      AUTOMIX_DATA: /data/automix
+      AUTOMIX_DB: /data/automix/analysis.db
+      AUTOMIX_BATCH_TOKEN: ${AUTOMIX_BATCH_TOKEN}
+      ARTWORK_URL: http://orfeo-artwork:4535
+      ARTWORK_DB: /data/artwork/queue.db
+      ARTWORK_CONFIG_DIR: /config/artwork
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD}
+      DASHBOARD_SECRET_KEY: ${DASHBOARD_SECRET_KEY}
+      DASHBOARD_DATA: /data/dashboard
+      MUSIC_DIR: /music
+      BGUTIL_URL: http://bgutil-pot:4416
+      DOCKER_PROXY_URL: http://docker-socket-proxy:2375
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - /srv/orfeo/music:/music
+      - /srv/orfeo/data/navidrome:/data/navidrome
+      - /srv/orfeo/data/automix:/data/automix
+      - /srv/orfeo/data/artwork:/data/artwork:ro
+      - /srv/orfeo/config/artwork:/config/artwork:ro
+      - /srv/orfeo/data/dashboard:/data/dashboard
+      - /srv/orfeo/app/server/cloud:/stack-config:ro
+    depends_on:
+      - navidrome
+      - orfeo-automix
+      - orfeo-artwork
+      - bgutil-pot
+      - docker-socket-proxy
+    networks:
+      - orfeo-net
+
+networks:
+  orfeo-net:
+    driver: bridge

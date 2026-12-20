@@ -1,0 +1,10 @@
+{
+  "id": "YOUR_KAGGLE_USERNAME/orfeo-artwork-worker",
+  "title": "Orfeo Artwork GPU Worker",
+  "code_file": "orfeo_kaggle_worker.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": true,
+  "enable_gpu": true,
+  "enable_internet": true
+}

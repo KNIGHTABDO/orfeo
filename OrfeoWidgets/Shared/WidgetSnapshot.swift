@@ -1,7 +1,7 @@
 import Foundation
 
 public struct WidgetSnapshot: Codable, Equatable, Sendable {
-    public static let appGroupID = "group.com.knightabdo.knightmusic"
+    public static var appGroupID: String { OrfeoAppGroup.identifier }
     public static let snapshotFileName = "widget_snapshot.json"
     public static let artworkDirectoryName = "Artwork"
 

@@ -22,7 +22,7 @@ public final class RecognitionActivityManager {
         configuration.timeoutIntervalForResource = 4
         return URLSession(configuration: configuration)
     }()
-    private let appGroupIdentifier = "group.com.knightabdo.knightmusic"
+    private var appGroupIdentifier: String { OrfeoAppGroup.identifier }
 
     private var activeActivity: Activity<MusicRecognitionAttributes>? {
         // An ended activity waiting out its dismissal time ignores updates, so it can't be reused.

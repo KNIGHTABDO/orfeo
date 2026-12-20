@@ -9,7 +9,7 @@ usage: make-source.py <Payload/Orfeo.app> <Orfeo.ipa> <tag> <notes-file> <out.js
 import datetime, glob, json, os, plistlib, re, subprocess, sys
 
 REPO = "KNIGHTABDO/orfeo"
-ENTITLEMENT_FILES = ["Orfeo/Resources/Orfeo.entitlements", "OrfeoWidgets/OrfeoWidgets.entitlements"]
+ENTITLEMENT_FILES = ["Orfeo/Resources/Orfeo.entitlements", "OrfeoWidgets/OrfeoWidgets.entitlements", "OrfeoBroadcast/OrfeoBroadcast.entitlements"]
 PRIVACY_KEY = re.compile(r"^NS\w+UsageDescription$")
 
 app, ipa, tag, notes_file, out = sys.argv[1:6]

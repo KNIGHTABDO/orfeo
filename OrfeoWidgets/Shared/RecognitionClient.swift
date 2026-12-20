@@ -19,7 +19,7 @@ public struct RecognitionCredentials: Codable, Sendable {
     }
 
     private static let key = "knightmusic.recognition_credentials"
-    private static let appGroupID = "group.com.knightabdo.knightmusic"
+    private static var appGroupID: String { OrfeoAppGroup.identifier }
 
     /// `UserDefaults(suiteName:)` succeeds even without the entitlement, so only the container proves sharing works.
     public static var isSharedStorageAvailable: Bool {
@@ -357,7 +357,7 @@ public final class PCMClipCollector: @unchecked Sendable {
 /// Hands a broadcast extension's match to the app the next time it comes to the foreground.
 public enum BroadcastResultMailbox {
     private static let key = "knightmusic.pending_broadcast_track"
-    private static var defaults: UserDefaults? { UserDefaults(suiteName: "group.com.knightabdo.knightmusic") }
+    private static var defaults: UserDefaults? { UserDefaults(suiteName: OrfeoAppGroup.identifier) }
 
     public static func post(trackID: String) { defaults?.set(trackID, forKey: key) }
 

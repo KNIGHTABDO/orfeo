@@ -4,10 +4,10 @@ import Foundation
 enum OrfeoDefaults {
     static let serverName = "Knight"
     static let username = "knight"
-    /// Reachable anywhere (Tailscale Funnel).
-    static let navidromeAddress = "https://desktop-1rsqaqq.tail7d75d9.ts.net"
-    /// Faster at home; tried first.
-    static let navidromeLANAddress = "http://192.168.11.106:4533"
-    /// Hermes agent behind "Knight" (the AI tab).
-    static let knightAIAddress = "https://desktop-1rsqaqq.tail7d75d9.ts.net:8643"
+    /// Reachable anywhere (Oracle Cloud HTTPS).
+    static let navidromeAddress = "https://music.84-235-234-104.sslip.io"
+    /// Optional local LAN address (leave empty for cloud-only).
+    static let navidromeLANAddress = ""
+    /// Knight AI Brain (`orfeo-brain` / agy CLI).
+    static let knightAIAddress = "https://knight.84-235-234-104.sslip.io"
 }

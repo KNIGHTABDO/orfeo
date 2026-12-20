@@ -39,7 +39,7 @@ public final class RecognizedTracksStore {
     public private(set) var tracks: [RecognizedTrack] = []
 
     private let storageKey = "knightmusic.recognized_tracks"
-    private let appGroupIdentifier = "group.com.knightabdo.knightmusic"
+    private var appGroupIdentifier: String { OrfeoAppGroup.identifier }
 
     private var defaults: UserDefaults {
         UserDefaults(suiteName: appGroupIdentifier) ?? .standard

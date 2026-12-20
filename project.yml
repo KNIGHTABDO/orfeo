@@ -128,6 +128,7 @@ targets:
     platform: iOS
     sources:
       - path: OrfeoBroadcast
+      - path: OrfeoWidgets/Shared/OrfeoAppGroup.swift
       - path: OrfeoWidgets/Shared/RecognitionClient.swift
       - path: OrfeoWidgets/Shared/RecognizedTrack.swift
     settings:

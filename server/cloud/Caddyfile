@@ -1,0 +1,77 @@
+{
+	admin off
+}
+
+{$MUSIC_DOMAIN} {
+	log {
+		output stdout
+		format filter {
+			request>uri query {
+				delete u
+				delete p
+				delete t
+				delete s
+				delete c
+				delete v
+				delete f
+				delete apiKey
+			}
+			wrap json
+		}
+	}
+
+	@artwork_admin {
+		path /artwork/v1/settings* /artwork/v1/jobs* /artwork/v1/director* /artwork/v1/events* /artwork/v1/plan* /artwork/v1/render/colab* /artwork/v1/render/pair/approve*
+	}
+	handle @artwork_admin {
+		respond "Not Found" 404
+	}
+
+	handle /automix/* {
+		reverse_proxy orfeo-automix:4534 {
+			flush_interval -1
+		}
+	}
+
+	handle /artwork/* {
+		reverse_proxy orfeo-artwork:4535
+	}
+
+	handle_path /brain/* {
+		reverse_proxy host.docker.internal:8650 {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		reverse_proxy navidrome:4533
+	}
+}
+
+{$KNIGHT_DOMAIN} {
+	header {
+		X-Content-Type-Options nosniff
+		-Server
+	}
+
+	reverse_proxy host.docker.internal:8650 {
+		flush_interval -1
+	}
+}
+
+{$STUDIO_DOMAIN} {
+	request_body {
+		max_size 500MB
+	}
+
+	header {
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	reverse_proxy orfeo-dashboard:8080 {
+		flush_interval -1
+	}
+}

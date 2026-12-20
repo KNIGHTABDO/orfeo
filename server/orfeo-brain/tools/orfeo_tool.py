@@ -150,8 +150,16 @@ def library_top(args):
 
 def http(method, path, body=None):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(ARTWORK_URL + path, data=data, method=method,
-                                 headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    tok_file = os.environ.get("ORFEO_ARTWORK_TOKEN_FILE", "")
+    if tok_file and os.path.exists(tok_file):
+        try:
+            tok = open(tok_file, encoding="utf-8").read().strip()
+            if tok:
+                headers["Authorization"] = f"Bearer {tok}"
+        except OSError:
+            pass
+    req = urllib.request.Request(ARTWORK_URL + path, data=data, method=method, headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=20) as r:
             return json.loads(r.read() or b"{}")

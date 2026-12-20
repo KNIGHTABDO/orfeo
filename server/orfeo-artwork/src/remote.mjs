@@ -53,10 +53,21 @@ export function taskJson(task, job) {
   };
 }
 
-export function createRemote({ queue }) {
+export function createRemote({ queue, onWake = () => {} }) {
   const pairs = new Map();   // id -> {code, worker, approved, until}; in memory: a restart just asks for a new code
+  const etagCache = new Map(); // file -> { mtimeMs, size, etag }
   const prune = () => { for (const [id, p] of pairs) if (p.until < Date.now()) pairs.delete(id); };
   const isOpen = (method, sub) => OPEN.some((re) => re.test(`${method} ${sub}`));
+
+  function fileEtag(file) {
+    const st = fs.statSync(file);
+    const hit = etagCache.get(file);
+    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size) return hit.etag;
+    const hash = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex').slice(0, 20);
+    const etag = `"${hash}"`;
+    etagCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, etag });
+    return etag;
+  }
 
   const leaseMs = () => config.remoteLeaseSeconds * 1000;
 
@@ -124,6 +135,7 @@ export function createRemote({ queue }) {
       // The local worker picks it up at review (light checks + Knight's critic; no rendering).
       queue.setState(job.id, 'review', { step: 'rendered on Colab', progress: 0.92, retry_at: null, lease_until: null });
       queue.event(job.id, 'info', `render task ${task.id} done on ${task.worker}`);
+      onWake();
     } else {
       queue.event(job.id, 'warn', `render task ${task.id} finished but the job is ${job.state}; result kept, job untouched`);
     }
@@ -163,7 +175,15 @@ export function createRemote({ queue }) {
       return send(res, 200, { ok: true, worker: p.worker });
     }
     if (req.method === 'GET' && (m = /^\/render\/(worker\.py|scene\.html)$/.exec(sub))) {
-      sendFile(STATIC[m[1]], m[1].endsWith('.py') ? 'text/x-python' : 'text/html; charset=utf-8'); return;
+      const file = STATIC[m[1]];
+      const etag = fileEtag(file);
+      if (req.headers['if-none-match'] === etag) {
+        res.writeHead(304, { ETag: etag, 'Cache-Control': 'no-cache' });
+        res.end();
+        return;
+      }
+      sendFile(file, m[1].endsWith('.py') ? 'text/x-python' : 'text/html; charset=utf-8', { ETag: etag, 'Cache-Control': 'no-cache' });
+      return;
     }
     if (req.method === 'GET' && sub === '/render/next') {
       if (!worker) throw new RemoteError(400, 'worker is required');

@@ -9,13 +9,19 @@ Usage: orfeo-tool <command> [args]   (prints JSON)
   library.album <albumId|name>       one album with its tracks, BPM, key, energy
   library.genres                     genres and how many tracks
   library.top [limit=20]             most played tracks
+  music.check <artist> <title>       fast duplicate check (SQLite + disk)
+  music.add <artist> <title> [opts]  add a song in ONE parallel call (--album, --url, --playlist, --year, --force)
+  music.batch <json|file> [opts]     add up to 4 songs concurrently (--workers, --album, --playlist)
+  playlist.create <name> <rel...>    create an .m3u8 playlist with relative paths
+  playlist.add <name> <rel...>       append tracks to an .m3u8 playlist
   artwork.plan <albumId> [note]      ask the factory for a scene plan (renders nothing)
   artwork.queue <albumId>...         queue animated artwork jobs (high priority)
   artwork.status [albumId]           factory status, or one album's artwork
   artwork.redo <albumId> <note>      make a new variant with a note
   artwork.batch <albumId>...         Knight plans many albums in one look, then queues them
+  artwork.scan [--force]             sweep Navidrome catalog against m8tec Apple motion art
 
-Reads Navidrome's DB read-only and AutoMix's analysis DB. Never writes to either.
+Reads Navidrome's DB read-only and AutoMix's analysis DB. Only music.*/playlist.* write to Music/.
 """
 import json
 import os
@@ -24,7 +30,13 @@ import sys
 import urllib.error
 import urllib.request
 
-NAVIDROME_DB = os.environ.get("ORFEO_NAVIDROME_DB", "/home/knight/Navidrome/data/navidrome.db")
+_TOOLS_DIR = os.path.dirname(os.path.abspath(__file__))
+if _TOOLS_DIR not in sys.path:
+    sys.path.insert(0, _TOOLS_DIR)
+
+import music_ops  # noqa: E402
+
+NAVIDROME_DB = music_ops.default_navidrome_db()
 AUTOMIX_DB = os.environ.get("ORFEO_AUTOMIX_DB", os.path.expanduser("~/automix/data/analysis.db"))
 ARTWORK_URL = os.environ.get("ORFEO_ARTWORK_URL", "http://127.0.0.1:4535/artwork/v1").rstrip("/")
 
@@ -148,7 +160,7 @@ def library_top(args):
     out({"tracks": r})
 
 
-def http(method, path, body=None):
+def http(method, path, body=None, timeout=20):
     data = json.dumps(body).encode() if body is not None else None
     headers = {"Content-Type": "application/json"}
     tok_file = os.environ.get("ORFEO_ARTWORK_TOKEN_FILE", "")
@@ -161,7 +173,7 @@ def http(method, path, body=None):
             pass
     req = urllib.request.Request(ARTWORK_URL + path, data=data, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=20) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read() or b"{}")
     except urllib.error.HTTPError as e:
         try:
@@ -201,11 +213,128 @@ def artwork_redo(args):
     out(http("POST", f"/albums/{args[0]}/redo", {"note": " ".join(args[1:])}))
 
 
+def artwork_scan(args):
+    force = "--force" in args
+    out(http("POST", "/scan-apple", {"force": force}, timeout=120))
+
+
+def _pop_flag(args, name, default=None):
+    if name in args:
+        i = args.index(name)
+        if i + 1 >= len(args):
+            fail(f"missing value for {name}")
+        val = args[i + 1]
+        del args[i:i + 2]
+        return val
+    return default
+
+
+def _pop_bool(args, name):
+    if name in args:
+        args.remove(name)
+        return True
+    return False
+
+
+def music_check(args):
+    if len(args) < 2:
+        fail("usage: orfeo-tool music.check <artist> <title>")
+    out(music_ops.find_duplicate(args[0], args[1], navidrome_db=NAVIDROME_DB))
+
+
+def music_add(args):
+    a = list(args)
+    raw_json = _pop_flag(a, "--json")
+    if raw_json:
+        try:
+            payload = json.loads(raw_json)
+        except ValueError as e:
+            fail(f"invalid --json payload: {e}")
+        res = music_ops.music_add(
+            payload.get("artist", ""),
+            payload.get("title", ""),
+            album=payload.get("album"),
+            url=payload.get("url"),
+            playlist=payload.get("playlist"),
+            year=payload.get("year"),
+            folder=payload.get("folder"),
+            force=bool(payload.get("force", False)),
+            navidrome_db=NAVIDROME_DB,
+        )
+        out(res)
+        if not res.get("ok"):
+            sys.exit(1)
+        return
+    album = _pop_flag(a, "--album")
+    url = _pop_flag(a, "--url")
+    playlist = _pop_flag(a, "--playlist")
+    year = _pop_flag(a, "--year")
+    folder = _pop_flag(a, "--folder")
+    force = _pop_bool(a, "--force")
+    if len(a) < 2:
+        fail("usage: orfeo-tool music.add <artist> <title> [--album A] [--url U] [--playlist P] [--year YYYY] [--force]")
+    res = music_ops.music_add(
+        a[0],
+        a[1],
+        album=album,
+        url=url,
+        playlist=playlist,
+        year=year,
+        folder=folder,
+        force=force,
+        navidrome_db=NAVIDROME_DB,
+    )
+    out(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
+def music_batch(args):
+    a = list(args)
+    workers = int(_pop_flag(a, "--workers", "4"))
+    album = _pop_flag(a, "--album")
+    playlist = _pop_flag(a, "--playlist")
+    if not a:
+        fail("usage: orfeo-tool music.batch <json|file> [--workers 4] [--album A] [--playlist P]")
+    src = a[0]
+    try:
+        raw = open(src, encoding="utf-8").read() if os.path.isfile(src) else src
+        items = json.loads(raw)
+    except (OSError, ValueError) as e:
+        fail(f"could not read batch JSON: {e}")
+    if not isinstance(items, list) or not items:
+        fail("batch JSON must be a non-empty list of {artist, title, ...} objects")
+    res = music_ops.music_batch(
+        items,
+        max_workers=workers,
+        default_album=album,
+        playlist=playlist,
+        navidrome_db=NAVIDROME_DB,
+    )
+    out(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
+def playlist_create(args):
+    if len(args) < 1:
+        fail("usage: orfeo-tool playlist.create <name> <relpath...>")
+    out(music_ops.playlist_upsert(args[0], args[1:], mode="create"))
+
+
+def playlist_add(args):
+    if len(args) < 2:
+        fail("usage: orfeo-tool playlist.add <name> <relpath...>")
+    out(music_ops.playlist_upsert(args[0], args[1:], mode="add"))
+
+
 COMMANDS = {
     "library.stats": library_stats, "library.recent": library_recent, "library.albums": library_albums,
     "library.album": library_album, "library.genres": library_genres, "library.top": library_top,
+    "music.check": music_check, "music.add": music_add, "music.batch": music_batch,
+    "playlist.create": playlist_create, "playlist.add": playlist_add,
     "artwork.plan": artwork_plan, "artwork.queue": artwork_queue, "artwork.status": artwork_status,
-    "artwork.redo": artwork_redo, "artwork.batch": artwork_batch,
+    "artwork.redo": artwork_redo, "artwork.batch": artwork_batch, "artwork.scan": artwork_scan,
 }
 
 

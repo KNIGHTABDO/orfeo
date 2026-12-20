@@ -10,9 +10,14 @@
 <body><canvas id="out"></canvas><script>
 'use strict';
 const out = document.getElementById('out');
+const outCtx = out.getContext('2d', { alpha: false });
 let S = null;                 // the scene
 const media = new Map();      // layer id -> <img> | <video>
 const custom = new Map();     // layer id -> compiled code layer
+const maskCache = new Map();  // maskKey -> cached blurred offscreen canvas
+const vignetteCache = new Map(); // vignetteKey -> cached radial gradient canvas
+let grainImg = null, grainU32 = null;         // pre-allocated ImageData for grain()
+let causticsImg = null, causticsU32 = null, causticsDist = null; // precomputed caustics buffers
 let back, scratch, maskC, snap, tiny, feat;   // work canvases
 let STAGE = null;             // the tall stage plate, when this canvas is tall and the scene has one
 
@@ -97,9 +102,18 @@ const EFFECTS = {
   },
   beatPulse() {},             // handled as a zoom on the whole picture, see zoomAt
   vignette(ctx, t, l) {
-    const W = ctx.canvas.width, H = ctx.canvas.height, g = ctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
-    g.addColorStop(0, 'transparent'); g.addColorStop(1, `rgba(0,0,0,${l.params?.strength ?? 0.35})`);
-    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+    const W = ctx.canvas.width, H = ctx.canvas.height, str = l.params?.strength ?? 0.35;
+    const key = `${W}x${H}|${str}`;
+    let vc = vignetteCache.get(key);
+    if (!vc) {
+      vc = canvas(W, H);
+      const vctx = vc.getContext('2d');
+      const g = vctx.createRadialGradient(W / 2, H / 2, Math.min(W, H) * 0.3, W / 2, H / 2, Math.max(W, H) * 0.75);
+      g.addColorStop(0, 'transparent'); g.addColorStop(1, `rgba(0,0,0,${str})`);
+      vctx.fillStyle = g; vctx.fillRect(0, 0, W, H);
+      vignetteCache.set(key, vc);
+    }
+    ctx.drawImage(vc, 0, 0);
   },
   glow(ctx, t, l) {           // bloom that breathes (or hits on the beat)
     const q = l.params || {}, u = under(), W = ctx.canvas.width;
@@ -154,11 +168,17 @@ const EFFECTS = {
       ctx.arc(ox, oy, s * 1.4, a - w, a + w); ctx.closePath(); ctx.fill();
     }
   },
-  grain(ctx, t, l) {          // film grain, new each frame but the same on every render
-    const q = l.params || {}, f = Math.round(t * 30) % Math.max(1, Math.round(S.loop * 30)), r = rng(101 + f);
-    const tc = tiny.getContext('2d'), img = tc.createImageData(tiny.width, tiny.height);
-    for (let i = 0; i < img.data.length; i += 4) { const v = r() * 255; img.data[i] = img.data[i + 1] = img.data[i + 2] = v; img.data[i + 3] = 255; }
-    tc.putImageData(img, 0, 0);
+  grain(ctx, t, l) {          // film grain, new each frame but the same on every render (zero per-frame alloc)
+    const q = l.params || {}, f = Math.round(t * 30) % Math.max(1, Math.round(S.loop * 30));
+    let x = (101 + f) >>> 0 || 1;
+    const tc = tiny.getContext('2d');
+    const u32 = grainU32;
+    for (let i = 0; i < u32.length; i++) {
+      x = (Math.imul(x, 1664525) + 1013904223) >>> 0;
+      const v = x >>> 24;
+      u32[i] = (255 << 24) | (v << 16) | (v << 8) | v;
+    }
+    tc.putImageData(grainImg, 0, 0);
     ctx.globalCompositeOperation = 'overlay'; ctx.globalAlpha *= q.strength ?? 0.08; ctx.imageSmoothingEnabled = false;
     ctx.drawImage(tiny, 0, 0, ctx.canvas.width, ctx.canvas.height); ctx.imageSmoothingEnabled = true;
   },
@@ -207,15 +227,24 @@ const EFFECTS = {
     ctx.translate(-px, -py);
     cover(ctx, media.get('__cover'), S.zoom);
   },
-  caustics(ctx, t, l) {       // water light dancing (low-res sine field, scaled up soft)
-    const q = l.params || {}, tc = tiny.getContext('2d'), w = tiny.width, h = tiny.height, img = tc.createImageData(w, h), p = phase(t, l);
+  caustics(ctx, t, l) {       // water light dancing (precomputed distance table + Uint32Array write)
+    const q = l.params || {}, tc = tiny.getContext('2d'), w = tiny.width, h = tiny.height, p = phase(t, l);
     const sc = (q.scale ?? 1) * 12 / w, m = /^#?([\da-f]{6})$/i.exec(q.color || '#ffffff'), n = m ? parseInt(m[1], 16) : 0xffffff;
-    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-      const v = Math.sin(x * sc * 1.3 + p) + Math.sin(y * sc * 1.7 - p) + Math.sin((x + y) * sc * 0.9 + p) + Math.sin(Math.hypot(x - w / 2, y - h / 3) * sc * 1.1 - p);
-      const k = Math.pow(Math.max(0, 1 - Math.abs(v) / 1.2), 3), i = (y * w + x) * 4;
-      img.data[i] = n >> 16; img.data[i + 1] = (n >> 8) & 255; img.data[i + 2] = n & 255; img.data[i + 3] = k * 255;
+    const bgr = ((n & 255) << 16) | (((n >> 8) & 255) << 8) | ((n >> 16) & 255);
+    const u32 = causticsU32, dist = causticsDist;
+    const sc1 = sc * 1.3, sc2 = sc * 1.7, sc3 = sc * 0.9, sc4 = sc * 1.1;
+    let idx = 0;
+    for (let y = 0; y < h; y++) {
+      const sy = Math.sin(y * sc2 - p);
+      for (let x = 0; x < w; x++, idx++) {
+        const v = Math.sin(x * sc1 + p) + sy + Math.sin((x + y) * sc3 + p) + Math.sin(dist[idx] * sc4 - p);
+        const t0 = 1 - Math.abs(v) / 1.2;
+        if (t0 <= 0) { u32[idx] = 0; continue; }
+        const a = (t0 * t0 * t0 * 255) | 0;
+        u32[idx] = (a << 24) | bgr;
+      }
     }
-    tc.putImageData(img, 0, 0);
+    tc.putImageData(causticsImg, 0, 0);
     ctx.globalCompositeOperation = 'screen'; ctx.globalAlpha *= q.strength ?? 0.25; ctx.filter = 'blur(2px)';
     ctx.drawImage(tiny, 0, 0, ctx.canvas.width, ctx.canvas.height); ctx.filter = 'none';
   },
@@ -583,9 +612,13 @@ function zoomAt(t) {
   return z;
 }
 
-/** Fills the mask canvas with a feathered shape (cover space); `invert` keeps everything but the shape. */
+/** Fills a cached mask canvas with a feathered shape (cover space); `invert` keeps everything but the shape. */
 function drawMask(m, W, H) {
-  const c = maskC.getContext('2d'), [x, y, s] = P(c, m.x ?? 0, m.y ?? 0), w = (m.w ?? 1) * s, h = (m.h ?? 1) * s;
+  const key = `${JSON.stringify(m)}|${W}x${H}|${(S.zoom || 1).toFixed(4)}`;
+  const cached = maskCache.get(key);
+  if (cached) return cached;
+  const mc = maskCache.size < 64 ? canvas(W, H) : maskC;
+  const c = mc.getContext('2d'), [x, y, s] = P(c, m.x ?? 0, m.y ?? 0), w = (m.w ?? 1) * s, h = (m.h ?? 1) * s;
   c.globalCompositeOperation = 'source-over'; c.clearRect(0, 0, W, H);
   c.filter = m.feather ? `blur(${m.feather * s}px)` : 'none';
   c.fillStyle = '#fff';
@@ -595,7 +628,8 @@ function drawMask(m, W, H) {
   else if (m.shape === 'poly' && Array.isArray(m.points)) m.points.forEach(([px, py], i) => { const [qx, qy] = P(c, px, py); i ? c.lineTo(qx, qy) : c.moveTo(qx, qy); });
   else c.rect(x, y, w, h);
   c.fill(); c.filter = 'none'; c.globalCompositeOperation = 'source-over';
-  return maskC;
+  if (mc !== maskC) maskCache.set(key, mc);
+  return mc;
 }
 
 /** Does this media, placed by cover(), fill the whole canvas? */
@@ -671,6 +705,12 @@ window.__load = async (scene) => {
   out.width = S.width; out.height = S.height;
   back = canvas(S.width, S.height); scratch = canvas(S.width, S.height); maskC = canvas(S.width, S.height);
   feat = canvas(S.width, S.height); snap = canvas(S.width, S.height); tiny = canvas(Math.round(S.width / 6), Math.round(S.height / 6));
+  const tw = tiny.width, th = tiny.height, tctx = tiny.getContext('2d');
+  grainImg = tctx.createImageData(tw, th); grainU32 = new Uint32Array(grainImg.data.buffer);
+  causticsImg = tctx.createImageData(tw, th); causticsU32 = new Uint32Array(causticsImg.data.buffer);
+  causticsDist = new Float32Array(tw * th);
+  for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) causticsDist[y * tw + x] = Math.hypot(x - tw / 2, y - th / 3);
+  maskCache.clear(); vignetteCache.clear();
   media.clear(); custom.clear();
   media.set('__cover', await loadImage(S.cover));
   const errors = [];
@@ -687,20 +727,40 @@ window.__load = async (scene) => {
     }
   }
   STAGE = S.height > S.width * 1.05 ? S.layers.find((l) => l.stage && l.type === 'image') || null : null;
-  return { ok: true, stage: !!STAGE, errors, videos: S.layers.filter((l) => l.type === 'video').map((l) => media.get(l.id).duration) };
+  const videos = S.layers.filter((l) => l.type === 'video').map((l) => media.get(l.id).duration);
+  return { ok: true, stage: !!STAGE, errors, videos, hasVideo: videos.length > 0, fastCapture: true };
 };
+
+async function renderFrameToOut(t) {
+  await draw(outCtx, t);
+  if (S.fade > 0 && t < S.fade) {
+    const b = back.getContext('2d');
+    await draw(b, t + S.loop);
+    outCtx.save(); outCtx.globalAlpha = 1 - t / S.fade; outCtx.drawImage(back, 0, 0); outCtx.restore();
+  }
+}
 
 /** Output frame at t in [0, loop): the scene at t, crossfaded at the start with the scene at t + loop,
  *  so the last frame flows into the first. */
 window.__frame = async (t) => {
-  const ctx = out.getContext('2d');
-  await draw(ctx, t);
-  if (S.fade > 0 && t < S.fade) {
-    const b = back.getContext('2d');
-    await draw(b, t + S.loop);
-    ctx.save(); ctx.globalAlpha = 1 - t / S.fade; ctx.drawImage(back, 0, 0); ctx.restore();
-  }
+  await renderFrameToOut(t);
   await new Promise(requestAnimationFrame);
   return true;
+};
+
+/** Zero-VSync fast JPEG export directly from the canvas (base64 without data URL header). */
+window.__frameJpeg = async (t, q = 0.92) => {
+  await renderFrameToOut(t);
+  return out.toDataURL('image/jpeg', q).slice(23);
+};
+
+/** Batched frame export: reduces CDP IPC round-trips by 4x on pure canvas/shader scenes. */
+window.__frameBatch = async (times, q = 0.92) => {
+  const frames = new Array(times.length);
+  for (let i = 0; i < times.length; i++) {
+    await renderFrameToOut(times[i]);
+    frames[i] = out.toDataURL('image/jpeg', q).slice(23);
+  }
+  return frames;
 };
 </script></body></html>

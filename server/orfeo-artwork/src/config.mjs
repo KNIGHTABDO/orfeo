@@ -55,14 +55,19 @@ const DEFAULTS = {
   colabAuto: true,               // the factory starts/stops the Colab session itself (src/colab.mjs, colab CLI only)
   colabCli: path.join(HOME, '.local/bin/colab'),
   colabSession: 'orfeo-render',
-  colabParallel: 3,              // albums rendered at once on one Colab VM
+  colabParallel: 4,              // albums rendered at once on one Colab VM (auto: 3 * GPUs on worker)
   colabIdleMinutes: 10,          // stop the session after this long with no render task waiting
   colabMaxHours: 3,              // hard cap on one session
   publicUrl: '',                 // factory URL Colab reaches; empty = this machine's Tailscale Funnel name
 
+  // Concurrency & huge-library scaling
+  workerConcurrency: 3,          // plan/layer/review jobs active at once (keeps remote GPUs fed)
+  appleScanConcurrency: 8,       // parallel m8tec Apple motion lookups per scan
+  criticSkipDeadLlm: true,       // skip slow LLM call when numeric gate already proved the render is dead
+
   // Phase 4: Knight directs. agy is free Gemini (Antigravity) that can look at images and watch videos.
   agy: path.join(HOME, '.local/bin/agy'),
-  agyModel: 'gemini-4-hydrogen-medium',
+  agyModel: 'gemini-helium-medium',
   agyTimeoutMinutes: 10,
   director: true,                // Knight writes every plan himself (false = template plan / wait for the brain)
   critic: true,                  // Knight watches each render and sends it back if it is slop
@@ -91,7 +96,9 @@ config.maxTabs = Math.min(4, Math.max(1, config.maxTabs | 0));
 
 /** Settings the API may change at runtime; saved back to config.json. */
 export const MUTABLE = ['autoscan', 'maxTabs', 'pauseOnBattery', 'cpuPausePercent', 'nightPause', 'nightStart',
-  'nightEnd', 'flowMaxCreditsPerLayer', 'flowDailyCreditCap', 'planWaitMinutes', 'chatgpt', 'autoPublish', 'director', 'critic', 'criticPassScore', 'renderer', 'colabAuto', 'colabParallel', 'colabIdleMinutes'];
+  'nightEnd', 'flowMaxCreditsPerLayer', 'flowDailyCreditCap', 'planWaitMinutes', 'chatgpt', 'autoPublish', 'director',
+  'critic', 'criticPassScore', 'renderer', 'colabAuto', 'colabParallel', 'colabIdleMinutes',
+  'workerConcurrency', 'appleScanConcurrency', 'criticSkipDeadLlm'];
 
 export function updateConfig(changes) {
   const saved = readFile();

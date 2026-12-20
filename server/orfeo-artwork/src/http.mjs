@@ -7,13 +7,13 @@ import { createRemote } from './remote.mjs';
 import { logger } from './log.mjs';
 import { isLocal, subsonicOk } from './auth.mjs';
 import { pauseReason } from './gentle.mjs';
-import { album as ndAlbum, albumFacts, extraAlbum } from './navidrome.mjs';
+import { album as ndAlbum, albumFacts, albumsByPlays, extraAlbum } from './navidrome.mjs';
 import { planMany } from './director.mjs';
 import { referenceCover, palette } from './media.mjs';
 import { fallbackPlan, normalizePlan } from './planner.mjs';
 import { PROVIDER_NAMES } from './providers/index.mjs';
 import { albumDir, variantDir } from './pipeline.mjs';
-import { knownApple } from './watcher.mjs';
+import { knownApple, scanLibraryApple } from './watcher.mjs';
 
 const log = logger('http');
 const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
@@ -27,7 +27,8 @@ const parseId = (s) => Number(String(s).replace(/^job_/, '')) || 0;
 
 export function createServer({ queue, worker, colab }) {
   const token = localToken(), rtoken = renderToken();
-  const remote = createRemote({ queue });
+  const remote = createRemote({ queue, onWake: () => worker.wake?.() });
+  let scanState = { running: false, last: null, error: null };
 
   // ---- JSON shapes
 
@@ -95,10 +96,12 @@ export function createServer({ queue, worker, colab }) {
 
     ['GET', /^\/status$/, () => {
       const c = queue.counts();
+      const activeList = worker.activeJobs ? worker.activeJobs() : (worker.current ? [worker.current.job] : []);
       return {
         paused: !!pauseReason(), pauseReason: pauseReason(),
         counts: { ...c, working: WORKING.reduce((n, s) => n + (c[s] || 0), 0) },
-        current: worker.current ? [jobJson(queue.jobById(worker.current.job.id))] : [],
+        current: activeList.map((j) => jobJson(queue.jobById(j.id))).filter(Boolean),
+        workerConcurrency: config.workerConcurrency,
         providers: PROVIDER_NAMES.filter((n) => n !== 'chatgpt' || config.chatgpt).map((n) => worker.health.summary([n])[0]),
         flowCreditsToday: queue.creditsToday(),
         autoscan: config.autoscan,
@@ -126,8 +129,10 @@ export function createServer({ queue, worker, colab }) {
       if (!ids.length) throw new HttpError(400, 'albumIds is required');
       if (ids.length > 200) throw new HttpError(400, 'at most 200 albums per call');
       const rows = ids.map((id) => [id, needAlbum(String(id))]);
-      return { jobs: rows.map(([id, row]) => jobJson(queue.enqueue({ albumId: String(id), album: row.name,
-        artist: row.album_artist, note: b.note || null, priority: priorityOf(b.priority), source: String(b.source || 'api') }))) };
+      const jobs = rows.map(([id, row]) => jobJson(queue.enqueue({ albumId: String(id), album: row.name,
+        artist: row.album_artist, note: b.note || null, priority: priorityOf(b.priority), source: String(b.source || 'api') })));
+      worker.wake?.();
+      return { jobs };
     }],
 
     // 4e: Knight plans several albums in one look (agy turn), then each gets a job with its plan already in.
@@ -135,10 +140,52 @@ export function createServer({ queue, worker, colab }) {
     ['POST', /^\/director\/batch$/, (m, b) => {
       const ids = (Array.isArray(b.albumIds) ? b.albumIds : []).map(String);
       if (!ids.length) throw new HttpError(400, 'albumIds is required');
-      if (ids.length > 40) throw new HttpError(400, 'at most 40 albums per batch');
-      const rows = ids.map((id) => [id, needAlbum(id)]);
-      batchPlan(rows, b).catch((e) => { queue.event(null, 'error', `batch planning failed: ${e.message}`); log.error('batch', e.message); });
-      return { started: true, albums: ids.length, note: 'plans arrive in the background; jobs appear as they are planned' };
+      if (ids.length > 100) throw new HttpError(400, 'at most 100 albums per batch');
+      const rows = ids.filter((id) => !knownApple(queue, id)).map((id) => [id, needAlbum(id)]);
+      const skippedApple = ids.length - rows.length;
+      if (rows.length) {
+        batchPlan(rows, b).catch((e) => { queue.event(null, 'error', `batch planning failed: ${e.message}`); log.error('batch', e.message); });
+      }
+      return { started: rows.length > 0, albums: rows.length, skippedApple,
+        note: 'plans arrive in the background; jobs appear as they are planned' };
+    }],
+
+    ['GET', /^\/scan-apple$/, () => scanState],
+
+    ['POST', /^\/scan-apple$/, async (m, b) => {
+      if (scanState.running) return { ...scanState, alreadyRunning: true };
+      scanState = { running: true, last: scanState.last, error: null };
+      try {
+        const res = await scanLibraryApple(queue, {
+          force: !!b.force,
+          concurrency: b.concurrency || config.appleScanConcurrency,
+        });
+        scanState = { running: false, last: res, error: null };
+        queue.event(null, 'info', `m8tec scan: ${res.apple} apple, ${res.needsAi} need AI (${res.durationMs}ms)`);
+        return res;
+      } catch (e) {
+        scanState = { running: false, last: scanState.last, error: String(e.message) };
+        throw e;
+      }
+    }],
+
+    ['POST', /^\/queue-missing$/, (m, b) => {
+      const limit = Math.min(100, Math.max(1, Number(b.limit) || 20));
+      const useBatch = b.useBatch !== false;
+      const missing = albumsByPlays()
+        .filter((a) => !queue.latest(a.id) && !knownApple(queue, a.id))
+        .slice(0, limit);
+      if (!missing.length) return { queued: 0, useBatch, albums: [] };
+      const rows = missing.map((a) => [a.id, a]);
+      if (useBatch) {
+        batchPlan(rows, { priority: b.priority ?? 'normal', source: b.source || 'scan' })
+          .catch((e) => queue.event(null, 'error', `queue-missing batch failed: ${e.message}`));
+        return { started: true, queued: rows.length, useBatch: true, albums: rows.map(([id, a]) => ({ id, name: a.name, artist: a.album_artist })) };
+      }
+      const jobs = rows.map(([id, a]) => jobJson(queue.enqueue({ albumId: id, album: a.name, artist: a.album_artist,
+        priority: priorityOf(b.priority), source: String(b.source || 'scan') })));
+      worker.wake?.();
+      return { queued: jobs.length, useBatch: false, jobs };
     }],
 
     ['GET', /^\/jobs$/, (m, b, { url }) => ({
@@ -174,10 +221,13 @@ export function createServer({ queue, worker, colab }) {
       // A redo while the last one is still waiting just updates its note instead of piling up variants.
       if (latest && ['new', 'retry_later'].includes(latest.state) && !latest.plan) {
         queue.setState(latest.id, latest.state, { note: b.note || latest.note, priority: 10, retry_at: null });
+        worker.wake?.();
         return { job: jobJson(queue.jobById(latest.id)) };
       }
-      return { job: jobJson(queue.redo({ albumId: m[1], album: row.name, artist: row.album_artist,
-        note: b.note || null, source: String(b.source || 'app') })) };
+      const j = queue.redo({ albumId: m[1], album: row.name, artist: row.album_artist,
+        note: b.note || null, source: String(b.source || 'app') });
+      worker.wake?.();
+      return { job: jobJson(j) };
     }, true],
 
     ['POST', /^\/albums\/([^/]+)\/use$/, (m, b) => {
@@ -200,17 +250,18 @@ export function createServer({ queue, worker, colab }) {
   ];
 
   async function batchPlan(rows, b) {
-    const CHUNK = 6;
+    const CHUNK = 8;
     for (let i = 0; i < rows.length; i += CHUNK) {
       const part = rows.slice(i, i + CHUNK);
-      const items = [];
-      for (const [id] of part) {
+      const prepared = await Promise.all(part.map(async ([id]) => {
         const facts = albumFacts(id);
-        if (!facts?.cover) continue;
+        if (!facts?.cover) return null;
         const ref = path.join(albumDir(id), 'refs', 'cover.jpg');
         if (!fs.existsSync(ref)) await referenceCover(facts.cover.path, ref);
-        items.push({ facts, coverRef: ref, colors: await palette(ref).catch(() => []) });
-      }
+        const colors = await palette(ref).catch(() => []);
+        return { facts, coverRef: ref, colors };
+      }));
+      const items = prepared.filter(Boolean);
       let plans = {};
       try { plans = await planMany(items, { log: queue.concepts() }); } catch (e) { queue.event(null, 'warn', `batch: Knight could not plan ${part.length} albums: ${e.message}`); }
       for (const [id, row] of part) {
@@ -218,6 +269,7 @@ export function createServer({ queue, worker, colab }) {
           priority: priorityOf(b.priority), source: String(b.source || 'knight') });
         if (plans[id] && ['new', 'concept'].includes(job.state) && !job.plan) { queue.setPlan(job.id, plans[id]); queue.event(job.id, 'info', `Knight's plan (batch): ${plans[id].idea}`); }
       }
+      worker.wake?.();
     }
   }
 
@@ -303,8 +355,8 @@ export function createServer({ queue, worker, colab }) {
             if (url.searchParams.get('log') && colab?.state === 'up') out.workerLog = await colab.workerLog(Number(url.searchParams.get('log')) || 40);
             return send(res, 200, out);
           }
-          return await remote.handle(req, res, sub, url, send, (file, type) => {
-            res.writeHead(200, { 'Content-Type': type, 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'no-store' });
+          return await remote.handle(req, res, sub, url, send, (file, type, extraHeaders = {}) => {
+            res.writeHead(200, { 'Content-Type': type, 'Content-Length': fs.statSync(file).size, 'Cache-Control': 'no-store', ...extraHeaders });
             fs.createReadStream(file).pipe(res);
           }, admin);
         }

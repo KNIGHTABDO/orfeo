@@ -15,7 +15,9 @@ function onBattery() {
 let last = null;
 const samples = [];
 function cpuBusy() {
-  const f = fs.readFileSync('/proc/stat', 'utf8').split('\n')[0].trim().split(/\s+/).slice(1).map(Number);
+  let raw;
+  try { raw = fs.readFileSync('/proc/stat', 'utf8'); } catch { return 0; }
+  const f = raw.split('\n')[0].trim().split(/\s+/).slice(1).map(Number);
   const idle = f[3] + f[4], total = f.reduce((a, b) => a + b, 0);
   if (last) {
     const dt = total - last.total;
@@ -47,5 +49,6 @@ export function pauseReason() {
   return null;
 }
 
-/** nice + ionice prefix for heavy child processes (ffmpeg). */
-export const NICE = ['nice', '-n', '19', 'ionice', '-c', '3'];
+/** nice + ionice prefix for heavy child processes (ffmpeg). Empty on non-Linux hosts. */
+export const NICE = process.platform === 'linux' ? ['nice', '-n', '19', 'ionice', '-c', '3'] : [];
+export const wrapNice = (exe, args) => (NICE.length ? [NICE[0], [...NICE.slice(1), exe, ...args]] : [exe, args]);

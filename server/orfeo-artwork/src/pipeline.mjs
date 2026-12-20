@@ -42,37 +42,69 @@ export const STAGE_LAYER = { id: 'stage', kind: 'plate', stage: true, provider: 
 export class Worker {
   constructor(queue, health) {
     this.q = queue; this.health = health;
-    this.current = null;          // { job, abort }
+    this.active = new Map();      // jobId -> { job, abort }
     this.stopping = false;
+    this._wake = null;
   }
 
-  get busy() { return !!this.current; }
+  get busy() { return this.active.size > 0; }
+  get current() { return this.active.values().next().value || null; }
+  activeJobs() { return [...this.active.values()].map((e) => e.job); }
 
-  /** Main loop: claim, run, sleep a little when idle. */
-  async run() {
-    while (!this.stopping) {
-      let job = null;
-      try {
-        if (!pauseReason()) job = this.q.claim(config.leaseSeconds * 1000);
-      } catch (e) { log.error('claim failed', e.message); }
-      if (!job) { await sleep(5000); continue; }
-      await this.runJob(job);
+  wake() {
+    if (this._wake) {
+      const fn = this._wake;
+      this._wake = null;
+      fn();
     }
+  }
+
+  _waitIdle(ms = 1500) {
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { this._wake = null; resolve(); }, ms);
+      this._wake = () => { clearTimeout(timer); resolve(); };
+    });
+  }
+
+  /** Main loop: keeps up to workerConcurrency jobs running simultaneously (feeds remote GPUs continuously). */
+  async run() {
+    const running = new Set();
+    while (!this.stopping) {
+      const cap = Math.max(1, Number(config.workerConcurrency) || 3);
+      let claimed = false;
+      while (!this.stopping && this.active.size < cap) {
+        let job = null;
+        try {
+          if (!pauseReason()) job = this.q.claim(config.leaseSeconds * 1000);
+        } catch (e) { log.error('claim failed', e.message); }
+        if (!job) break;
+        claimed = true;
+        const p = this.runJob(job).finally(() => running.delete(p));
+        running.add(p);
+      }
+      if (this.stopping) break;
+      if (!claimed || this.active.size >= cap) await this._waitIdle(1500);
+    }
+    if (running.size) await Promise.allSettled([...running]);
   }
 
   async stop() {
     this.stopping = true;
-    this.current?.abort.abort(new Error('shutting down'));
+    this.wake();
+    for (const entry of this.active.values()) {
+      entry.abort.abort(new Error('shutting down'));
+    }
   }
 
   /** Cancels the job's current step (used by redo/use when the album changes under us). */
   cancel(jobId) {
-    if (this.current?.job.id === jobId) this.current.abort.abort(new Error('cancelled'));
+    const entry = this.active.get(jobId);
+    if (entry) entry.abort.abort(new Error('cancelled'));
   }
 
   async runJob(job) {
     const abort = new AbortController();
-    this.current = { job, abort };
+    this.active.set(job.id, { job, abort });
     const beat = setInterval(() => this.q.heartbeat(job.id, config.leaseSeconds * 1000),
       Math.max(5000, config.leaseSeconds * 1000 / 3));
     log.info(`job ${job.id} (${job.album_id} v${job.variant}) at ${job.state}`);
@@ -81,6 +113,8 @@ export class Worker {
       while (!TERMINAL.includes(state)) {
         if (abort.signal.aborted) throw abort.signal.reason;
         job = this.q.jobById(job.id);
+        const cur = this.active.get(job.id);
+        if (cur) cur.job = job;
         state = await this.step(job, state, abort.signal);
         if (['concept', 'layers', 'compositing', 'review'].includes(state)) this.q.setState(job.id, state);
         // A step boundary is a good place to stop for battery/CPU; the job resumes here later.
@@ -94,7 +128,8 @@ export class Worker {
     } finally {
       clearInterval(beat);
       this.q.release(job.id);
-      this.current = null;
+      this.active.delete(job.id);
+      this.wake();
     }
   }
 

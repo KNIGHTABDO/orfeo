@@ -3,22 +3,20 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
-import { NICE } from './gentle.mjs';
+import { wrapNice } from './gentle.mjs';
 
 const run = promisify(execFile);
 
 export async function ffmpeg(args, { signal, timeoutMs = 600_000 } = {}) {
-  const [cmd, ...pre] = NICE;
-  const { stderr } = await run(cmd, [...pre, 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-threads', '2', ...args],
-    { signal, timeout: timeoutMs, maxBuffer: 4 << 20 });
+  const [cmd, fullArgs] = wrapNice('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-threads', '2', ...args]);
+  const { stderr } = await run(cmd, fullArgs, { signal, timeout: timeoutMs, maxBuffer: 4 << 20 });
   return stderr;
 }
 
 /** Starts ffmpeg reading from stdin (the renderer pipes frames into it). */
 export function ffmpegPipe(args) {
-  const [cmd, ...pre] = NICE;
-  const p = spawn(cmd, [...pre, 'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-threads', '2', ...args],
-    { stdio: ['pipe', 'ignore', 'pipe'] });
+  const [cmd, fullArgs] = wrapNice('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-y', '-threads', '2', ...args]);
+  const p = spawn(cmd, fullArgs, { stdio: ['pipe', 'ignore', 'pipe'] });
   let err = '';
   p.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
   p.done = new Promise((resolve, reject) => p.on('close', (c) => (c === 0 ? resolve() : reject(new Error(`ffmpeg exit ${c}: ${err.trim()}`)))));
@@ -50,9 +48,9 @@ export async function referenceCover(source, outFile, signal) {
 
 /** Five colours of the cover (a 3x3 thumbnail, sorted dark to light, as #rrggbb). */
 export async function palette(image) {
-  const [cmd, ...pre] = NICE;
-  const { stdout } = await run(cmd, [...pre, 'ffmpeg', '-v', 'error', '-i', image, '-vf', 'scale=3:3:flags=area', '-f', 'rawvideo',
-    '-pix_fmt', 'rgb24', '-'], { encoding: 'buffer', timeout: 30_000 });
+  const [cmd, fullArgs] = wrapNice('ffmpeg', ['-v', 'error', '-i', image, '-vf', 'scale=3:3:flags=area', '-f', 'rawvideo',
+    '-pix_fmt', 'rgb24', '-']);
+  const { stdout } = await run(cmd, fullArgs, { encoding: 'buffer', timeout: 30_000 });
   const cols = [];
   for (let i = 0; i + 2 < stdout.length; i += 3) cols.push([stdout[i], stdout[i + 1], stdout[i + 2]]);
   const lum = ([r, g, b]) => 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -65,9 +63,8 @@ export async function palette(image) {
 
 /** Mean brightness 0..255 of a picture (the review rejects black or blank renders). */
 export async function meanLuma(image) {
-  const [cmd, ...pre] = NICE;
-  const { stdout } = await run(cmd, [...pre, 'ffmpeg', '-v', 'error', '-i', image, '-vf', 'scale=16:16,format=gray', '-f', 'rawvideo', '-'],
-    { encoding: 'buffer', timeout: 30_000 });
+  const [cmd, fullArgs] = wrapNice('ffmpeg', ['-v', 'error', '-i', image, '-vf', 'scale=16:16,format=gray', '-f', 'rawvideo', '-']);
+  const { stdout } = await run(cmd, fullArgs, { encoding: 'buffer', timeout: 30_000 });
   let sum = 0, min = 255, max = 0;
   for (const b of stdout) { sum += b; min = Math.min(min, b); max = Math.max(max, b); }
   return { mean: sum / (stdout.length || 1), range: max - min };
@@ -75,10 +72,10 @@ export async function meanLuma(image) {
 
 /** Grayscale raw pixels of one frame (image or video at `at` seconds), scaled to w x h. */
 export async function grayFrame(file, w, h, at = 0) {
-  const [cmd, ...pre] = NICE;
   const seek = at > 0 ? ['-ss', String(at)] : [];
-  const { stdout } = await run(cmd, [...pre, 'ffmpeg', '-v', 'error', ...seek, '-i', file, '-frames:v', '1',
-    '-vf', `scale=${w}:${h}:flags=area,format=gray`, '-f', 'rawvideo', '-'], { encoding: 'buffer', timeout: 60_000 });
+  const [cmd, fullArgs] = wrapNice('ffmpeg', ['-v', 'error', ...seek, '-i', file, '-frames:v', '1',
+    '-vf', `scale=${w}:${h}:flags=area,format=gray`, '-f', 'rawvideo', '-']);
+  const { stdout } = await run(cmd, fullArgs, { encoding: 'buffer', timeout: 60_000 });
   if (stdout.length < w * h) throw new Error(`could not read a frame of ${path.basename(file)}`);
   return stdout;
 }

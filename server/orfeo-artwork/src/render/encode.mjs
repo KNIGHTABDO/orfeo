@@ -2,8 +2,9 @@
 import { ffmpegPipe } from '../media.mjs';
 
 export function encoder(outFile, fps) {
+  const preset = process.env.ORFEO_ARTWORK_X264_PRESET || 'fast';
   return ffmpegPipe(['-f', 'image2pipe', '-framerate', String(fps), '-c:v', 'mjpeg', '-i', '-',
-    '-c:v', 'libx264', '-preset', 'medium', '-crf', '20', '-pix_fmt', 'yuv420p', '-profile:v', 'high',
+    '-c:v', 'libx264', '-preset', preset, '-crf', '20', '-pix_fmt', 'yuv420p', '-profile:v', 'high',
     '-movflags', '+faststart', '-an', outFile]);
 }
 

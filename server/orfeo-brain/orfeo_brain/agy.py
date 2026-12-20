@@ -9,7 +9,7 @@ import threading
 import time
 
 AGY = os.environ.get("ORFEO_AGY_BIN", os.path.expanduser("~/.local/bin/agy"))
-MODEL = os.environ.get("ORFEO_AGY_MODEL", "gemini-4-hydrogen-medium")
+MODEL = os.environ.get("ORFEO_AGY_MODEL", "gemini-helium-medium")
 IDLE_LIMIT = int(os.environ.get("ORFEO_AGY_IDLE_SECONDS", "300"))
 HARD_LIMIT = int(os.environ.get("ORFEO_AGY_HARD_SECONDS", "1200"))
 
@@ -44,7 +44,10 @@ class Turn:
         if self.proc and self.proc.poll() is None:
             try:
                 os.killpg(self.proc.pid, signal.SIGTERM)
-                time.sleep(1)
+                for _ in range(20):
+                    if self.proc.poll() is not None:
+                        return
+                    time.sleep(0.05)
                 if self.proc.poll() is None:
                     os.killpg(self.proc.pid, signal.SIGKILL)
             except ProcessLookupError:
@@ -76,12 +79,13 @@ class Turn:
         conv = self.conversation_id
         while True:
             try:
-                line = lines.get(timeout=5)
+                line = lines.get(timeout=0.5)
             except queue.Empty:
                 t = time.monotonic()
-                if t - last > IDLE_LIMIT or t - started > HARD_LIMIT:
+                if self.cancelled or t - last > IDLE_LIMIT or t - started > HARD_LIMIT:
                     self._kill()
-                    return self._done(False, conv, "Knight took too long and was stopped.", err_tail)
+                    err = "cancelled" if self.cancelled else "Knight took too long and was stopped."
+                    return self._done(False, conv, err, err_tail, started=started)
                 continue
             if line is None:
                 break
@@ -99,18 +103,21 @@ class Turn:
                 result = ev.get("result") or {}
                 conv = result.get("conversation_id") or conv
         self.proc.wait()
+        duration_ms = int((time.monotonic() - started) * 1000)
         if self.cancelled:
-            return self._done(False, conv, "cancelled", err_tail)
+            return self._done(False, conv, "cancelled", err_tail, started=started)
         if result and str(result.get("status", "")).upper() == "SUCCESS":
             out = self.text.strip() or (result.get("response") or "").strip()
-            return {"ok": True, "conversation_id": conv, "output": out, "error": None, "saw_result": True}
+            return {"ok": True, "conversation_id": conv, "output": out, "error": None,
+                    "saw_result": True, "duration_ms": duration_ms}
         msg = (result or {}).get("error") or (result or {}).get("response") or "".join(list(err_tail)[-5:]).strip()
         return self._done(False, conv, msg or f"agy exited with code {self.proc.returncode}", err_tail,
-                          saw_result=bool(result))
+                          saw_result=bool(result), started=started)
 
-    def _done(self, ok, conv, error, err_tail, saw_result=False):
+    def _done(self, ok, conv, error, err_tail, saw_result=False, started=None):
+        duration_ms = int((time.monotonic() - started) * 1000) if started is not None else 0
         return {"ok": ok, "conversation_id": conv, "output": self.text.strip(), "error": error,
-                "saw_result": saw_result}
+                "saw_result": saw_result, "duration_ms": duration_ms}
 
     def _step(self, s):
         stype = s.get("step_type")

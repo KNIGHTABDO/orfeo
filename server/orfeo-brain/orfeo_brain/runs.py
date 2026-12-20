@@ -2,6 +2,7 @@
 
 Same idea as Hermes's /v1/runs: the app can drop the stream and reattach later, and see the whole run again.
 """
+import collections
 import json
 import os
 import sqlite3
@@ -9,10 +10,10 @@ import threading
 import time
 import uuid
 
-from . import agy
+from . import agy, fastpath
 
 TERMINAL = ("completed", "failed", "cancelled")
-MAX_PARALLEL = int(os.environ.get("ORFEO_BRAIN_MAX_PARALLEL", "3"))
+MAX_PARALLEL = int(os.environ.get("ORFEO_BRAIN_MAX_PARALLEL", "6"))
 
 
 class Run:
@@ -58,7 +59,16 @@ class Store:
         self.lock = threading.Lock()
         self.session_locks = {}
         self.slots = threading.Semaphore(MAX_PARALLEL)
+        self.metrics = {
+            "total_runs": 0,
+            "fastpath_runs": 0,
+            "agy_runs": 0,
+            "failed_runs": 0,
+            "recent_ms": collections.deque(maxlen=100),
+        }
         with self._db() as db:
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("PRAGMA synchronous=NORMAL")
             db.execute("create table if not exists sessions(session_id text primary key, conversation_id text,"
                        " updated real)")
             db.execute("create table if not exists runs(id text primary key, session_id text, status text,"
@@ -69,6 +79,21 @@ class Store:
 
     def _db(self):
         return sqlite3.connect(self.db_path, timeout=10)
+
+    def stats(self):
+        with self.lock:
+            recent = list(self.metrics["recent_ms"])
+            active = len(self.runs)
+            out = {
+                "active_runs": active,
+                "max_parallel": MAX_PARALLEL,
+                "total_runs": self.metrics["total_runs"],
+                "fastpath_runs": self.metrics["fastpath_runs"],
+                "agy_runs": self.metrics["agy_runs"],
+                "failed_runs": self.metrics["failed_runs"],
+                "avg_ms": round(sum(recent) / len(recent), 1) if recent else 0.0,
+            }
+        return out
 
     # sessions: the app's session_id -> agy conversation id
     def conversation(self, session_id):
@@ -125,11 +150,20 @@ class Store:
                 return self._end(run, "cancelled", error="stopped")
             run.status = "running"
             run.emit({"event": "run.started"})
+            fp = fastpath.try_handle(run.prompt, self.tools_dir, run.emit)
+            if fp is not None:
+                self._record(fp)
+                if run.stop_requested:
+                    return self._end(run, "cancelled", fp["output"], "stopped")
+                if fp["ok"]:
+                    return self._end(run, "completed", fp["output"])
+                return self._end(run, "failed", fp["output"], fp["error"])
             conv = self.conversation(run.session_id)
             res = self._turn(run, conv)
             # A stale conversation id (agy lost it) fails fast with no text: retry once as a new conversation.
             if conv and not res["ok"] and not res["output"] and not res["saw_result"] and not run.stop_requested:
                 res = self._turn(run, None)
+            self._record(res)
             if res.get("conversation_id"):
                 self.set_conversation(run.session_id, res["conversation_id"])
             if run.stop_requested:
@@ -137,6 +171,19 @@ class Store:
             if res["ok"]:
                 return self._end(run, "completed", res["output"])
             self._end(run, "failed", res["output"], res["error"])
+
+    def _record(self, res):
+        with self.lock:
+            self.metrics["total_runs"] += 1
+            if res.get("fastpath"):
+                self.metrics["fastpath_runs"] += 1
+            else:
+                self.metrics["agy_runs"] += 1
+            if not res.get("ok"):
+                self.metrics["failed_runs"] += 1
+            ms = res.get("duration_ms")
+            if ms is not None:
+                self.metrics["recent_ms"].append(ms)
 
     def _turn(self, run, conv):
         run.turn = agy.Turn(run.prompt, self.workspace, conv, run.emit, self.tools_dir)

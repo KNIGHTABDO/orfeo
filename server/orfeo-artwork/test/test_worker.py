@@ -1,0 +1,71 @@
+"""Unit tests & syntax verification for colab/worker.py and kaggle scripts."""
+
+from __future__ import annotations
+
+import importlib.util
+import py_compile
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ARTWORK_ROOT = Path(__file__).resolve().parent.parent
+COLAB_WORKER = ARTWORK_ROOT / "colab" / "worker.py"
+KAGGLE_WORKER = ARTWORK_ROOT / "kaggle" / "orfeo_kaggle_worker.py"
+PUSH_KAGGLE = ARTWORK_ROOT / "kaggle" / "push_kaggle.py"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class WorkerScriptsTests(unittest.TestCase):
+    def test_py_compile_all_scripts(self):
+        for p in (COLAB_WORKER, KAGGLE_WORKER, PUSH_KAGGLE):
+            py_compile.compile(str(p), doraise=True)
+
+    def test_gpu_helpers_and_parallel_scaling(self):
+        w = _load("orfeo_colab_worker_test", COLAB_WORKER)
+        self.assertEqual(w.parse_gpu_indices("0\n1\n"), [0, 1])
+        self.assertEqual(w.parse_gpu_indices("0\n"), [0])
+        self.assertEqual(w.parse_gpu_indices(""), [])
+        with mock.patch.dict("os.environ", {}, clear=False):
+            import os
+            os.environ.pop("ORFEO_PARALLEL", None)
+            self.assertEqual(w.default_parallel_for_gpus([0, 1]), 6)
+            self.assertEqual(w.default_parallel_for_gpus([0]), 3)
+            self.assertEqual(w.default_parallel_for_gpus([]), 3)
+        self.assertEqual(w.pick_gpu_index(0, [0, 1]), 0)
+        self.assertEqual(w.pick_gpu_index(1, [0, 1]), 1)
+        self.assertEqual(w.pick_gpu_index(2, [0, 1]), 0)
+        self.assertIsNone(w.pick_gpu_index(0, []))
+
+        nvenc = ["-c:v", "h264_nvenc", "-preset", "p2", "-tune", "hq", "-rc", "vbr", "-cq", "20", "-b:v", "0"]
+        self.assertEqual(w.encoder_args_for_gpu(nvenc, 1)[-2:], ["-gpu", "1"])
+        x264 = ["-c:v", "libx264", "-preset", "fast", "-crf", "20"]
+        self.assertEqual(w.encoder_args_for_gpu(x264, 0), x264)
+
+    def test_scene_html_etag_cache(self):
+        w = _load("orfeo_colab_worker_cache_test", COLAB_WORKER)
+        cache = {"etag": None, "body": None}
+        with mock.patch.object(w, "api_retry", side_effect=[(b"<html>v1</html>", '"e1"'), (None, '"e1"')]):
+            b1, changed1 = w.fetch_scene_html_cached(cache)
+            b2, changed2 = w.fetch_scene_html_cached(cache)
+        self.assertEqual((b1, changed1), (b"<html>v1</html>", True))
+        self.assertEqual((b2, changed2), (b"<html>v1</html>", False))
+
+    def test_push_kaggle_metadata(self):
+        pk = _load("orfeo_push_kaggle_test", PUSH_KAGGLE)
+        meta = pk.build_metadata("knight/orfeo-gpu", "Orfeo GPU", private=True)
+        self.assertTrue(meta["enable_gpu"])
+        self.assertTrue(meta["enable_internet"])
+        self.assertEqual(meta["accelerator"], "nvidiaTeslaT4")
+        self.assertEqual(meta["code_file"], "orfeo_kaggle_worker.py")
+
+
+if __name__ == "__main__":
+    unittest.main()

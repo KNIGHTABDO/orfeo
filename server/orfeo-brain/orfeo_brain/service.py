@@ -7,12 +7,13 @@ import hmac
 import json
 import os
 import re
+import socket
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .runs import TERMINAL, Store
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 HOME = os.environ.get("ORFEO_BRAIN_HOME", os.path.expanduser("~/orfeo-brain"))
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -68,6 +69,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/v1/models":
             return self.send(200, {"object": "list", "data": [
                 {"id": "hermes-knight", "object": "model", "owned_by": "orfeo-brain"}]})
+        if path == "/v1/stats":
+            return self.send(200, self.store.stats())
         m = re.fullmatch(r"/v1/runs/([\w-]+)(/events)?", path)
         if not m:
             return self.send(404, {"error": {"message": "not found"}})
@@ -103,9 +106,14 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
         self.send_header("Connection", "close")
         self.end_headers()
         self.close_connection = True
+        try:
+            self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         sent = 0
         try:
             while True:

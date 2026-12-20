@@ -59,3 +59,74 @@ export class Watcher {
 export function knownApple(queue, albumId) {
   return !!queue.album(albumId)?.has_motion;
 }
+
+/**
+ * Rapidly sweeps the entire Navidrome album catalog against m8tec with bounded concurrency
+ * so huge libraries immediately know which albums already have Apple Music motion art.
+ */
+export async function scanLibraryApple(queue, {
+  force = false,
+  concurrency = config.appleScanConcurrency || 8,
+  albumsFn = albumsByPlays,
+  lookupFn = m8tecLookup,
+  localCheckFn = hasAnimatedCoverFile,
+  onProgress = null,
+} = {}) {
+  const t0 = Date.now();
+  const rows = albumsFn();
+  const workers = Math.max(1, Math.min(24, Number(concurrency) || 8));
+  let idx = 0;
+  let apple = 0, localAnimated = 0, needsAi = 0, errors = 0, checked = 0, cached = 0;
+  const missing = [];
+
+  async function runOne() {
+    while (true) {
+      const i = idx++;
+      if (i >= rows.length) break;
+      const row = rows[i];
+      const seen = queue.album(row.id);
+      if (!force && seen?.checked_at && Date.now() - seen.checked_at < RECHECK_MS) {
+        cached++;
+        if (seen.has_motion) apple++;
+        else {
+          needsAi++;
+          if (!queue.latest(row.id)) missing.push({ id: row.id, name: row.name, artist: row.album_artist, plays: row.plays || 0 });
+        }
+        continue;
+      }
+      checked++;
+      if (localCheckFn(row)) {
+        queue.setAlbum(row.id, true, 'animated cover in folder');
+        localAnimated++;
+        apple++;
+        continue;
+      }
+      const m = await lookupFn(row.album_artist || row.artist, row.name);
+      if (m === 'error') {
+        errors++;
+      } else if (m === 'hit') {
+        queue.setAlbum(row.id, true, 'apple motion art (m8tec)');
+        apple++;
+      } else {
+        queue.setAlbum(row.id, false, 'no motion art');
+        needsAi++;
+        if (!queue.latest(row.id)) missing.push({ id: row.id, name: row.name, artist: row.album_artist, plays: row.plays || 0 });
+      }
+      if (onProgress && (checked + cached) % 25 === 0) onProgress({ done: checked + cached, total: rows.length });
+    }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(workers, Math.max(1, rows.length)) }, runOne));
+  missing.sort((a, b) => b.plays - a.plays);
+  return {
+    total: rows.length,
+    apple,
+    localAnimated,
+    needsAi,
+    errors,
+    checked,
+    cached,
+    durationMs: Date.now() - t0,
+    topMissing: missing.slice(0, 50),
+  };
+}

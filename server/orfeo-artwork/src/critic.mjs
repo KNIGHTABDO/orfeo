@@ -6,8 +6,9 @@
 // The numbers catch the obvious failures for free; the eyes catch slop, generic effects and ideas that miss the album.
 // The concept log adds a third check: a plan that repeats another album's idea or look is capped.
 import { agyTurn, json } from './agy.mjs';
+import { config } from './config.mjs';
 import { grayFrame, ffmpeg } from './media.mjs';
-import { NICE } from './gentle.mjs';
+import { wrapNice } from './gentle.mjs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
@@ -23,9 +24,9 @@ const N = 48;   // frames are compared as 48x48 greys: cheap and enough for moti
 
 /** All frames of a video as N x N grey buffers. */
 async function frames(video) {
-  const [cmd, ...pre] = NICE;
-  const { stdout } = await run(cmd, [...pre, 'ffmpeg', '-v', 'error', '-i', video, '-vf', `scale=${N}:${N}:flags=area,format=gray`,
-    '-f', 'rawvideo', '-'], { encoding: 'buffer', timeout: 120_000, maxBuffer: 64 << 20 });
+  const [cmd, fullArgs] = wrapNice('ffmpeg', ['-v', 'error', '-i', video, '-vf', `scale=${N}:${N}:flags=area,format=gray`,
+    '-f', 'rawvideo', '-']);
+  const { stdout } = await run(cmd, fullArgs, { encoding: 'buffer', timeout: 120_000, maxBuffer: 64 << 20 });
   const out = [];
   for (let i = 0; i + N * N <= stdout.length; i += N * N) out.push(stdout.subarray(i, i + N * N));
   return out;
@@ -197,38 +198,54 @@ export function judge(verdict, { hard = [], dead = false, repeat = null, passSco
  * hard gate: a loop where too little of the frame lives scores 3 at most, whatever agy says. If agy fails, the numbers
  * decide (passScore when they find nothing, else 3) so a broken critic never blocks the queue. `log` = queue.concepts().
  */
-export async function critique(dir, cover, facts, plan, { signal, passScore = 7, log: conceptLog = [] } = {}) {
+export async function critique(dir, cover, facts, plan, { signal, passScore = 7, log: conceptLog = [], turnFn = agyTurn } = {}) {
   const video = path.join(dir, 'square.mp4'), tallVideo = path.join(dir, 'tall.mp4');
-  const m = await metrics(video, cover);
+  const hasTall = fs.existsSync(tallVideo);
+  const [m, t, framing] = await Promise.all([
+    metrics(video, cover),
+    hasTall ? metrics(tallVideo, cover).catch(() => null) : Promise.resolve(null),
+    hasTall ? tallFraming(tallVideo, video).catch((e) => { log.warn('tall framing check failed', e.message); return []; }) : Promise.resolve([]),
+  ]);
   const hard = numberProblems(m);
-  if (fs.existsSync(tallVideo)) {
-    const t = await metrics(tallVideo, cover).catch(() => null);
-    if (t) { m.tall = { cover: t.cover, half: t.half, minHalf: t.minHalf, seam: t.seam };
-      for (const p of numberProblems(t)) if (/frame|motion|second|seam/.test(p)) hard.push(`tall: ${p}`); }
-    hard.push(...await tallFraming(tallVideo, video).catch((e) => { log.warn('tall framing check failed', e.message); return []; }));
+  if (t) {
+    m.tall = { cover: t.cover, half: t.half, minHalf: t.minHalf, seam: t.seam };
+    for (const p of numberProblems(t)) if (/frame|motion|second|seam/.test(p)) hard.push(`tall: ${p}`);
   }
+  if (framing.length) hard.push(...framing);
   const dead = hard.some((p) => /really changes|visible motion|nearly frozen|still picture/.test(p));
   const repeat = repeatOf({ ...plan, albumId: plan.albumId ?? facts.id }, conceptLog.filter((c) => c.id !== plan.conceptId), HEROES);
   let verdict;
-  try {
-    // Short low-bitrate copies keep the upload small; agy watches them fine.
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orfeo-critic-'));
+  if (dead && config.criticSkipDeadLlm !== false) {
+    // Fast-fail: numeric hard gate already guarantees score <= 3 and ok=false; save the 30-45s LLM turn.
+    verdict = {
+      score: 3,
+      problems: [],
+      fix: 'Add a larger full-frame hero motion element that changes visibly in every second of the loop.',
+      note: 'skipped LLM critic: numeric dead-render gate already failed',
+    };
+  } else {
     try {
-      const files = { 'cover.jpg': cover };
-      const small = path.join(tmp, 'square.mp4');
-      await ffmpeg(['-i', video, '-vf', 'scale=540:540', '-c:v', 'libx264', '-crf', '26', '-preset', 'veryfast', '-an', small], { signal });
-      files['square.mp4'] = small;
-      if (fs.existsSync(tallVideo)) {
+      const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'orfeo-critic-'));
+      try {
+        const files = { 'cover.jpg': cover };
+        const small = path.join(tmp, 'square.mp4');
         const st = path.join(tmp, 'tall.mp4');
-        await ffmpeg(['-i', tallVideo, '-vf', 'scale=540:720', '-c:v', 'libx264', '-crf', '26', '-preset', 'veryfast', '-an', st], { signal });
-        files['tall.mp4'] = st;
-      }
-      verdict = json(await agyTurn(PROMPT(facts, plan, m, logText(conceptLog, facts.id, 20)), { files, signal }));
-    } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
-  } catch (e) {
-    if (signal?.aborted) throw e;
-    log.warn('agy critic failed; the numbers decide', e.message);
-    verdict = { score: hard.length ? 3 : passScore, problems: [], fix: '', note: `critic unavailable: ${e.message.slice(0, 120)}` };
+        const encodes = [
+          ffmpeg(['-i', video, '-vf', 'scale=540:540', '-c:v', 'libx264', '-crf', '26', '-preset', 'ultrafast', '-an', small], { signal }),
+        ];
+        if (hasTall) {
+          encodes.push(ffmpeg(['-i', tallVideo, '-vf', 'scale=540:720', '-c:v', 'libx264', '-crf', '26', '-preset', 'ultrafast', '-an', st], { signal }));
+        }
+        await Promise.all(encodes);
+        files['square.mp4'] = small;
+        if (hasTall) files['tall.mp4'] = st;
+        verdict = json(await turnFn(PROMPT(facts, plan, m, logText(conceptLog, facts.id, 20)), { files, signal }));
+      } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
+    } catch (e) {
+      if (signal?.aborted) throw e;
+      log.warn('agy critic failed; the numbers decide', e.message);
+      verdict = { score: hard.length ? 3 : passScore, problems: [], fix: '', note: `critic unavailable: ${e.message.slice(0, 120)}` };
+    }
   }
   const j = judge(verdict, { hard, dead, repeat, passScore });
   const out = { ...j, good: Array.isArray(verdict.good) ? verdict.good.map(String).slice(0, 6) : [], fix: String(verdict.fix || ''),

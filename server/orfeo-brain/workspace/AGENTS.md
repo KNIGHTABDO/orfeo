@@ -27,37 +27,25 @@ playlists and order animated album covers from the artwork factory.
 - `orfeo-tool artwork.redo <albumId> "<note>"`: a new version with the user's note ("make it rainy")
 - `orfeo-tool artwork.batch <albumId> [albumId…]`: for many albums at once (5+): the factory has you plan them
   together in one look, then queues them. Each cover still gets its own scene. Answer once it says started.
+- `orfeo-tool artwork.scan [--force]`: sweep the library against Apple Music motion art (`m8tec`) to count how many albums need AI artwork.
+- `orfeo-tool music.check "<Artist>" "<Title>"`: instant duplicate check across Navidrome DB + disk.
+- `orfeo-tool music.add "<Artist>" "<Title>" [--album "<Album>"] [--url "<url>"] [--playlist "<name>"] [--year YYYY]`: **FAST single-call song adder.** Checks duplicates, downloads best audio with `yt-dlp` (Deno + `bgutil-pot` + cookies), fetches iTunes 1000×1000 cover + duration-matched LRCLIB `.lrc` concurrently in parallel, retags cleanly with `ffmpeg`, moves atomically, verifies, and prints JSON with `knight_added`!
+- `orfeo-tool music.batch '<json>' [--workers 4] [--album "<Album>"] [--playlist "<name>"]`: add multiple tracks or a whole album concurrently (up to 4 workers in parallel).
+- `orfeo-tool playlist.create "<name>" <relpath...>` and `orfeo-tool playlist.add "<name>" <relpath...>`: create/append `.m3u8` playlists with relative paths.
 
 Use the library tools before answering library questions. Use album ids from `library.albums` for artwork commands.
 Most genre tags are empty in this library; say so honestly if asked about genres, and use what you know of the artists.
 
-## Adding songs (always follow)
-Library: `/home/knight/Music`. Navidrome watches it and imports within ~10 s. **Never run a Navidrome scan.**
+## Adding songs (ALWAYS use the single-call tool first!)
+Library: `/home/knight/Music` (or `/srv/orfeo/music` on cloud). Navidrome watches it and imports within ~10 s. **Never run a Navidrome scan.**
 
-Layout: singles go in `/home/knight/Music/<Artist> - <Title>/` with `<Artist> - <Title>.mp3`, `<Artist> - <Title>.lrc`
-and `cover.jpg` (1000×1000). Playlists are `*.m3u8` files in `/home/knight/Music/` with relative paths.
-
-1. Check for duplicates first: `ls /home/knight/Music` and `find /home/knight/Music -iname "*<title>*"`.
-2. Download into a scratch folder (e.g. `mktemp -d`), never straight into the library, with the newest yt-dlp:
-   `uvx yt-dlp -x --audio-format mp3 --audio-quality 0 --embed-thumbnail --add-metadata "ytsearch1:<artist> <title> official audio"`
-   (the system `/usr/bin/yt-dlp` is too old).
-3. Cover: iTunes Search API `https://itunes.apple.com/search?term=<artist>+<title>&entity=song`, take `artworkUrl100`
-   and change it to `1000x1000bb.jpg`. If the US store finds nothing right, retry with `&country=GB`, `DE`, `IT`, `FR`.
-   Save as `cover.jpg`, check it with `file`.
-4. Lyrics must match this audio. Get the duration: `ffprobe -v error -show_entries format=duration -of csv=p=0 <file>.mp3`.
-   Then `https://lrclib.net/api/get?artist_name=..&track_name=..&duration=<rounded seconds>`. Retry the same request on
-   HTTP 503. If the entry's duration is more than 2 s off, use `/api/search?track_name=..&artist_name=..` and pick the
-   entry with `syncedLyrics` closest in duration (within 2 s). If none fits, the download is probably a music-video
-   cut: get the official-audio upload instead. Write `syncedLyrics` verbatim to the `.lrc`. Parse the JSON; an empty
-   `syncedLyrics` doesn't count. Instrumentals with no LRCLIB entry ship without an `.lrc`.
-5. Retag with ffmpeg (drops YouTube junk tags and the thumbnail):
-   `ffmpeg -y -i <src>.mp3 -i cover.jpg -map 0:a -map 1 -map_metadata -1 -c:a copy -c:v mjpeg -disposition:v attached_pic -metadata title="<T>" -metadata artist="<A>" -metadata album="<T> - Single" -metadata date="<YYYY>" -id3v2_version 3 "<final>.mp3"`
-6. Move into the final folder, then verify on disk: `ls -lh`, `ffprobe -show_entries format_tags`, `head` and
-   `wc -l` the `.lrc`. Mention audio vs lyrics length in the reply (e.g. "audio 3:41, lyrics 3:41 ✓").
-
-Quote every path (names have spaces, brackets and unicode dashes). Shell variables don't survive between commands,
-so repeat full paths. Whole albums: same steps per track, folder `/home/knight/Music/<Artist> - <Album>/`,
-album tag = the real album name.
+**Fast path (1 shell call, ~6–12 s):**
+1. For one song: run `orfeo-tool music.add "<Artist>" "<Title>"` (add `--playlist "<name>"`, `--album "<Album>"`, or `--year <YYYY>` when relevant).
+2. For multiple songs or a whole album: run `orfeo-tool music.batch '[{"artist":"...","title":"..."}, ...]' --workers 4` (add `--album "<Album>"` or `--playlist "<name>"`).
+3. Read the JSON result:
+   - If `"duplicate": true`, report that the song is already in the library and emit NO `knight-added` block.
+   - If `"ok": true`, mention audio vs lyrics length (e.g. `"audio 3:41, lyrics 3:41 ✓"` or `"no synced lyrics found"`) and end with the exact `knight-added` block from the returned `knight_added` field.
+4. Only fall back to manual `yt-dlp`/`curl`/`ffmpeg` commands if `music.add` fails with an error you need to work around (for example, choosing a specific alternate upload URL to pass via `--url`).
 
 If a request is ambiguous (several possible songs), ask one short question instead of guessing.
 

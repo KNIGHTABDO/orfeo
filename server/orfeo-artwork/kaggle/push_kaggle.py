@@ -35,7 +35,7 @@ def check_kaggle_cli() -> str:
     return exe
 
 
-def build_metadata(kernel_id: str, title: str, private: bool = True) -> dict:
+def build_metadata(kernel_id: str, title: str, private: bool = True, secret_dataset: str | None = None) -> dict:
     return {
         "id": kernel_id,
         "title": title,
@@ -46,7 +46,7 @@ def build_metadata(kernel_id: str, title: str, private: bool = True) -> dict:
         "enable_gpu": True,
         "enable_internet": True,
         "accelerator": "nvidiaTeslaT4",
-        "dataset_sources": [],
+        "dataset_sources": [secret_dataset] if secret_dataset else [],
         "competition_sources": [],
         "kernel_sources": [],
     }
@@ -56,6 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Push Orfeo dual-T4 render worker to Kaggle.")
     ap.add_argument("--id", required=True, help="Kaggle kernel ID: <username>/<slug>")
     ap.add_argument("--title", default="Orfeo Artwork GPU Worker", help="Kernel title")
+    ap.add_argument("--secret-dataset", default=None, help="Private Kaggle dataset (<user>/<slug>) holding render-token")
     ap.add_argument("--public", action="store_true", help="Make kernel public (default: private)")
     ap.add_argument("--watch", action="store_true", help="Poll kernel status until complete")
     ap.add_argument("--dry-run", action="store_true", help="Write metadata & exit without pushing")
@@ -64,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     if "/" not in args.id:
         sys.exit("--id must be <username>/<slug>")
 
-    meta = build_metadata(args.id, args.title, private=not args.public)
+    meta = build_metadata(args.id, args.title, private=not args.public, secret_dataset=args.secret_dataset)
     if args.dry_run:
         print(json.dumps(meta, indent=2))
         return 0

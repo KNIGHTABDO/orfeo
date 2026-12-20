@@ -11,6 +11,7 @@ Set Kaggle Secrets (Add-ons -> Secrets) or env vars:
   ORFEO_CAPTURE_MODE  = auto | canvas | cdp (default: auto)
 """
 
+import glob
 import os
 import shutil
 import subprocess
@@ -35,7 +36,20 @@ if not TOKEN:
         pass
 
 if not TOKEN:
-    sys.exit("Set ORFEO_RENDER_TOKEN in Kaggle Secrets or environment variables.")
+    # Zero-UI fallback: read render-only token from an attached private Kaggle dataset.
+    for p in sorted(glob.glob("/kaggle/input/*/render-token")):
+        try:
+            with open(p, encoding="utf-8") as f:
+                cand = f.read().strip()
+            if cand:
+                TOKEN = cand
+                print(f"Loaded render token from private dataset: {p}", flush=True)
+                break
+        except OSError:
+            pass
+
+if not TOKEN:
+    sys.exit("Set ORFEO_RENDER_TOKEN in Kaggle Secrets, env vars, or attach a private dataset containing render-token.")
 
 gpu_count = 0
 if shutil.which("nvidia-smi"):

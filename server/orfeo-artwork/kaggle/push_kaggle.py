@@ -27,11 +27,20 @@ WORKER_SCRIPT = HERE / "orfeo_kaggle_worker.py"
 def check_kaggle_cli() -> str:
     exe = shutil.which("kaggle")
     if not exe:
-        sys.exit("kaggle CLI not found. Install with: pip install kaggle (or uv tool install kaggle)")
-    cfg = Path(os.environ.get("KAGGLE_CONFIG_DIR", Path.home() / ".kaggle")) / "kaggle.json"
-    has_env = bool(os.environ.get("KAGGLE_USERNAME") and os.environ.get("KAGGLE_KEY"))
-    if not cfg.is_file() and not has_env:
-        sys.exit(f"Kaggle credentials not found at {cfg}. Download kaggle.json from kaggle.com/settings.")
+        fallback = Path.home() / ".local" / "bin" / ("kaggle.exe" if os.name == "nt" else "kaggle")
+        if fallback.is_file():
+            exe = str(fallback)
+    if not exe:
+        sys.exit("kaggle CLI not found. Install with: uv tool install --with six kaggle")
+    cfg_dir = Path(os.environ.get("KAGGLE_CONFIG_DIR", Path.home() / ".kaggle"))
+    has_creds = (
+        (cfg_dir / "access_token").is_file()
+        or (cfg_dir / "kaggle.json").is_file()
+        or bool(os.environ.get("KAGGLE_API_TOKEN"))
+        or bool(os.environ.get("KAGGLE_USERNAME") and os.environ.get("KAGGLE_KEY"))
+    )
+    if not has_creds:
+        sys.exit(f"Kaggle credentials not found in {cfg_dir}. Save access_token or kaggle.json from kaggle.com/settings.")
     return exe
 
 

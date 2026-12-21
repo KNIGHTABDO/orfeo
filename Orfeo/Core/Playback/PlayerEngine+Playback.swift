@@ -112,6 +112,22 @@ extension PlayerEngine {
         return nextExplicitIndex()
     }
 
+    /// Keep explicit selections, including duplicates, tied to their queue entry.
+    /// Automatic navigation and paused restoration retain normal source scanning.
+    func loadCandidates(start: Int, autoplay: Bool, scanBackward: Bool) -> [Int] {
+        var sequence: [Int]
+        if autoplay, order[start].id == selectedYouTubeEntryID {
+            sequence = [start]
+        } else if scanBackward {
+            sequence = Array((0...start).reversed())
+            if repeatMode == .all, start + 1 < order.count { sequence += Array(((start + 1)..<order.count).reversed()) }
+        } else {
+            sequence = Array(start..<order.count)
+            if repeatMode == .all, start > 0 { sequence += Array(0..<start) }
+        }
+        return sequence
+    }
+
     // MARK: Loading
 
     /// Make `index` (or the nearest playable entry) current. Returns false if nothing was playable.
@@ -177,14 +193,7 @@ extension PlayerEngine {
             }
             return true
         }
-        var sequence: [Int]
-        if scanBackward {
-            sequence = Array((0...start).reversed())
-            if repeatMode == .all, start + 1 < order.count { sequence += Array(((start + 1)..<order.count).reversed()) }
-        } else {
-            sequence = Array(start..<order.count)
-            if repeatMode == .all, start > 0 { sequence += Array(0..<start) }
-        }
+        let sequence = loadCandidates(start: start, autoplay: autoplay, scanBackward: scanBackward)
         for i in sequence {
             let entry = order[i]
             // An explicit request for this very entry is a retry: an earlier (possibly transient) failure must not veto it.
@@ -210,6 +219,11 @@ extension PlayerEngine {
         nowPlaying.setSong(song, isLive: false, duration: duration, elapsed: startAt, rate: 0,
                            queueIndex: start, queueCount: order.count)
         remote?.refresh()
+        if autoplay, entry.id == selectedYouTubeEntryID {
+            let reason = services.isInternetOffline ? "You’re offline." : "No audio source is available."
+            parkYouTubeFailure(entry, position: startAt, message: reason)
+            return false
+        }
         if autoplay {
             pendingStartup = startup
             waitForPlayableSource(immediate: !silent)
@@ -260,7 +274,7 @@ extension PlayerEngine {
         if shouldPlay {
             prepared.startupTiming?.playRequested = ProcessInfo.processInfo.systemUptime
             player.play()
-            isPlaying = true
+            isPlaying = prepared.youtubeLoader == nil
         } else {
             isPlaying = false
             isBuffering = false
@@ -281,6 +295,8 @@ extension PlayerEngine {
         if playing { lastPlaybackStartedAt = ProcessInfo.processInfo.systemUptime }
         watchdog.didActivate(p.entry.id)
         let song = p.entry.song
+        if p.entry.id != selectedYouTubeEntryID { selectedYouTubeEntryID = nil }
+        retryEntryID = nil
         if p.resolved.kind == .streaming { streamCache.cancelTransfer(songId: song.id) }
         downloads?.prioritizePlayback(songId: p.resolved.kind == .streaming ? song.id : nil,
                                       startup: p.startupDeferred)
@@ -296,7 +312,8 @@ extension PlayerEngine {
         scrobbleBegun = false
         remote?.cancelSeeking()
         if let i = order.firstIndex(where: { $0.id == p.entry.id }) { currentIndex = i }
-        let rate = playing ? Double(player.rate > 0 ? player.rate : 1.0) : 0.0
+        if p.youtubeLoader != nil, playing { isBuffering = true }
+        let rate = playing && p.youtubeLoader == nil ? Double(player.rate > 0 ? player.rate : 1.0) : 0.0
         nowPlaying.setSong(song, isLive: p.isRadio, duration: duration, elapsed: startAt, rate: rate,
                            queueIndex: currentIndex, queueCount: order.count)
         remote?.refresh()
@@ -323,6 +340,8 @@ extension PlayerEngine {
     }
 
     func clearPlayback() {
+        selectedYouTubeEntryID = nil
+        retryEntryID = nil
         pendingStartup = nil
         stopPlayer()
         scrobbler.end()
@@ -433,6 +452,9 @@ extension PlayerEngine {
         for item in player.items() where item !== tracked.item { player.remove(item) }
         nextPrepared?.observations.removeAll()
         nextPrepared = nil
+        // During startup AVQueuePlayer can promote a successor on failure before KVO
+        // reports the failed item. Warm its URL separately and wait for clock progress.
+        guard tracked.youtubeLoader == nil || tracked.startedOnce else { return }
         guard settings.gapless, !endOfSongArmed, !tracked.isRadio,
               let index = naturalNextIndex(), watchdog.canPrepare(order[index].id),
               let resolved = resolve(order[index].song) else { return }
@@ -450,6 +472,13 @@ extension PlayerEngine {
 
     func promoteNext() {
         guard let next = nextPrepared else { return }
+        // AVQueuePlayer may change currentItem before the outgoing failure KVO arrives.
+        if let outgoing = tracked, outgoing.entry.id == selectedYouTubeEntryID,
+           outgoing.item.status == .failed || watchdog.hasFailure {
+            player.pause()
+            if !watchdog.hasFailure { handleFailure(outgoing) }
+            return
+        }
         if playbackAllowed {
             beginStartupTiming(for: next, timing: takeStartupTiming(), at: 0)
             next.startupTiming?.playRequested = ProcessInfo.processInfo.systemUptime
@@ -462,7 +491,8 @@ extension PlayerEngine {
         seekTarget = nil
         publishCurrent(next, startAt: 0, playing: playbackAllowed)
         applyVolume()
-        if player.currentItem === next.item, next.item.status == .readyToPlay, player.timeControlStatus == .playing {
+        if next.youtubeLoader == nil, player.currentItem === next.item,
+           next.item.status == .readyToPlay, player.timeControlStatus == .playing {
             streamCache.releaseHold()
             startupFinished(next)               // gapless handoff: already audible
         } else {
@@ -476,6 +506,12 @@ extension PlayerEngine {
 
     func advanceAfterEnd() {
         guard let tracked, !watchdog.hasFailure, tracked.item.status != .failed else { return }
+        if tracked.youtubeLoader != nil, !tracked.startedOnce, currentTime == 0,
+           !(tracked.item.currentTime().seconds > 0) {
+            handleFailure(tracked)
+            return
+        }
+        selectedYouTubeEntryID = nil
         if tracked.isRadio {
             handleFailure(tracked)
             return
@@ -575,8 +611,8 @@ extension PlayerEngine {
         player.actionAtItemEnd = .advance
         player.automaticallyWaitsToMinimizeStalling = true
         timeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] time in
-            MainActor.assumeIsolated { self?.timeTick(time) }
+            forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.timeTick() }
         }
         playerObservations = [
             player.observe(\.timeControlStatus, options: [.new]) { [weak self] _, _ in
@@ -686,16 +722,23 @@ extension PlayerEngine {
         }
     }
 
-    func timeTick(_ time: CMTime) {
+    func timeTick() {
         autoMixTick()
         let now = ProcessInfo.processInfo.systemUptime
         let delta = min(max(now - lastTickUptime, 0), 1)
         lastTickUptime = now
         guard let tracked, player.currentItem === tracked.item, !isScrubbing, seekTarget == nil else { return }
-        let t = tracked.songTime(time.seconds)
+        // A queued periodic callback can carry the previous item's timestamp.
+        let t = tracked.songTime(tracked.item.currentTime().seconds)
         guard t.isFinite, t >= 0 else { return }
         currentTime = t
 
+        if tracked.youtubeLoader != nil, !tracked.startedOnce, playbackAllowed,
+           player.timeControlStatus == .playing, !watchdog.hasFailure,
+           t > (tracked.startupTiming?.baseline ?? 0) + 0.02 {
+            startupFinished(tracked)
+            timeControlChanged()
+        }
         guard isPlaying, !isBuffering else { return }
         logStartupProgress(tracked, position: t, now: now)
         if !scrobbleBegun, let song = currentSong, currentRadio == nil {
@@ -708,9 +751,10 @@ extension PlayerEngine {
 
     func timeControlChanged() {
         let status = player.timeControlStatus
-        let playing = playbackAllowed && status != .paused
+        let starting = tracked?.youtubeLoader != nil && tracked?.startedOnce == false
+        let playing = playbackAllowed && status != .paused && !starting
         if isPlaying != playing { isPlaying = playing }
-        let buffering = playbackAllowed && (watchdog.hasFailure || (tracked == nil && watchdog.isRecovering)
+        let buffering = playbackAllowed && (starting || watchdog.hasFailure || (tracked == nil && watchdog.isRecovering)
             || isAwaitingAddress || (status == .waitingToPlayAtSpecifiedRate && player.reasonForWaitingToPlay != .noItemToPlay))
         if let tracked {
             if buffering {
@@ -802,8 +846,16 @@ extension PlayerEngine {
     }
 
     func handleFailure(_ p: PreparedItem, error: Error? = nil) {
-        let error = error ?? p.item.error
-        let message = error?.localizedDescription ?? "Audio ended unexpectedly."
+        guard p === tracked || p === nextPrepared else { return }
+        let error = p.youtubeLoader?.failure ?? error ?? p.item.error
+        let message: String
+        if case .http(404)? = p.youtubeLoader?.failure as? YouTubeError {
+            message = p.youtubeLoader?.awaitingServerAudio == true
+                ? "The audio server couldn’t find this track (404)."
+                : "The audio URL is unavailable (404)."
+        } else {
+            message = error?.localizedDescription ?? "Audio ended unexpectedly."
+        }
         var kind = PlaybackWatchdog.classify(error, httpStatus: p.item.errorLog()?.events.last?.errorStatusCode)
         if p.resolved.kind == .cached || p.resolved.kind == .downloaded { kind = .other }
         PlaybackLog.logger.error("Item failed (\(p.entry.song.id), \(kind.rawValue)): \(message)")
@@ -827,7 +879,9 @@ extension PlayerEngine {
         }
         if p === nextPrepared, player.currentItem !== p.item {
             if p.resolved.kind == .cached { streamCache.remove(songId: p.entry.song.id) }
-            if kind == .decode {
+            if p.youtubeLoader != nil {
+                watchdog.deferPreparation(p.entry.id, untilNextSong: true)
+            } else if kind == .decode {
                 failedEntryIds.insert(p.entry.id)
             } else {
                 watchdog.deferPreparation(p.entry.id)
@@ -879,14 +933,37 @@ extension PlayerEngine {
         }
     }
 
+    private func parkYouTubeFailure(_ entry: QueueEntry, position: TimeInterval, message: String) {
+        userWantsPlaying = false
+        pendingStartup = nil
+        audioSession.cancelActivation()
+        releaseStartupWork()
+        stopPlayer()
+        scrobbler.end()
+        currentTime = position
+        bufferedFraction = 0
+        retryEntryID = entry.id
+        nowPlaying.updatePlayback(elapsed: position, rate: 0, state: .paused)
+        remote?.refresh()
+        saveQueueSoon()
+        report("Couldn’t play “\(entry.song.title)”. \(message) Tap Retry.")
+    }
+
     func finishFailedItem(_ p: PreparedItem, position: TimeInterval, message: String, permanent: Bool) {
         guard p === tracked, playbackAllowed else { return }
         if permanent { failedEntryIds.insert(p.entry.id) }
-        report("Couldn’t play “\(p.entry.song.title)”. \(message)")
+        if p.entry.id == selectedYouTubeEntryID {
+            parkYouTubeFailure(p.entry, position: position, message: message)
+            return
+        }
         consecutiveFailures += 1
         if !p.isRadio, consecutiveFailures < 5, let i = nextExplicitIndex(), i != currentIndex {
+            report("Couldn’t play “\(p.entry.song.title)”. \(message)")
             load(index: i, autoplay: true, silent: true)
+        } else if p.entry.song.isYouTube {
+            parkYouTubeFailure(p.entry, position: position, message: message)
         } else {
+            report("Couldn’t play “\(p.entry.song.title)”. \(message)")
             stopPlayer()
             scrobbler.end()
             currentTime = position

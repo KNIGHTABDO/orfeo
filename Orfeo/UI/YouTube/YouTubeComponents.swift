@@ -96,13 +96,13 @@ struct YTItemTile: View {
                 let song = s.song
                 let match = matches[song.id]
                 if songRadio {
-                    Task { await player.startYouTubeSearchRadio(from: song, libraryMatch: match) }
+                    player.startYouTubeSearchRadio(from: song, libraryMatch: match)
                 } else {
                     let chosen = player.preferredYouTubeSong(song, libraryMatch: match)
                     if chosen.id != song.id {
                         player.play([chosen])
                     } else {
-                        Task { await player.startStation(from: song) }
+                        player.startStation(from: song)
                     }
                 }
             } label: {
@@ -185,7 +185,7 @@ private struct YTSongListContent: View {
                     Haptics.selection()
                     onSelectSong?()
                     if songRadio {
-                        Task { await player.startYouTubeSearchRadio(from: song, libraryMatch: local) }
+                        player.startYouTubeSearchRadio(from: song, libraryMatch: local)
                     } else {
                         let playable = songs.map { candidate in
                             player.preferredYouTubeSong(candidate, libraryMatch: matches[candidate.id])

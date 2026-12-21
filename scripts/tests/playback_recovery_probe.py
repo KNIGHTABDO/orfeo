@@ -14,20 +14,63 @@ import Foundation
 struct Song: Codable, Sendable {
     var title: String
     var isYouTube = false
+    var id: String { title }
+    var youTubeVideoId: String? { isYouTube ? id : nil }
 }
-enum RepeatMode: String, Codable, Sendable { case off }
+enum RepeatMode: String, Codable, Sendable { case off, all, one }
 struct QueueEntry {
-    var id = UUID()
+    let id: UUID
+    init(song: Song) { self.init(song: song, id: UUID()) }
+    init(song: Song, id: UUID) { self.song = song; self.id = id }
     let song: Song
 }
-enum SourceKind { case streaming }
+enum SourceKind { case streaming, downloaded, cached }
+enum YouTubeError: Error { case http(Int) }
+let AVFoundationErrorDomain = "AV"
+enum AVError {
+    enum Code: Int { case decodeFailed, decoderNotFound, fileFormatNotRecognized, formatUnsupported, operationNotSupportedForAsset }
+}
+actor YouTubeMusic {
+    static let shared = YouTubeMusic()
+    func prepareRetry(videoId: String, failed: String) {}
+}
+final class Deck {
+    enum Status { case playing, paused }
+    var currentItem: Deck?, incoming: Deck?
+    enum ItemStatus { case ready, failed }
+    var status = ItemStatus.ready
+    func currentTime() -> (seconds: Double, valid: Bool) { (0, true) }
+    func endOfSongReached() {}
+    var isPlaybackLikelyToKeepUp = false
+    var timeControlStatus = Status.playing
+    var playbackStream: String?
+    var resolvingSource = false, awaitingServerAudio = false
+    var finished = true
+    enum Phase { case scheduled, mixing }
+    var phase = Phase.scheduled
+    func play() {}
+    func cancelActivation() {}
+    func remove(songId: String) {}
+    func end() {}
+    func refresh() {}
+    func updatePlayback(elapsed: Double, rate: Double, state: Status) {}
+}
 struct ResolvedSource { let kind: SourceKind = .streaming }
 final class PreparedItem {
     let entry: QueueEntry
     let resolved = ResolvedSource()
+    var networkChangeCount: Int?
+    var preparedBaseURL: URL?
+    var handoffAttempt: (network: Int?, base: URL?)?
+    var bufferingStartedAt: Double?
+    let item = Deck()
+    var youtubeLoader: Deck? { entry.song.isYouTube ? item : nil }
+    let isRadio = false
+    var startedOnce = false
     init(_ song: Song) { entry = QueueEntry(song: song) }
 }
 struct TestServices {
+    var isOffline = false, isInternetOffline = false
     var reresolveAddress: (() async -> URL?)?
     let currentBaseURL: (() -> URL?)? = { URL(string: "http://127.0.0.1:4533") }
     let networkChangeCount: (() -> Int)? = nil
@@ -69,18 +112,48 @@ actor ResolverGate {
 
 @MainActor final class PlayerEngine {
     var tracked: PreparedItem?
-    var streamRetryHistory: [UUID: [TimeInterval]] = [:]
+    var nextPrepared: PreparedItem?
+    var playbackAllowed: Bool { userWantsPlaying }
+    var currentEntry: QueueEntry? { tracked?.entry }
+    var isScrubbing = false, isAwaitingAddress = false, isBuffering = false
+    var retempoJob: Deck?, mixTail: Deck?, mixSession: Deck?, currentRadio: Deck?, remote: Deck?
+    var seekGeneration = 0, playbackLoadRevision = 0, consecutiveFailures = 0
+    var currentIndex = 0, currentTime = 0.0, bufferedFraction = 0.0
+    var pendingStartup: Int?
+    var selectedYouTubeEntryID: UUID?, retryEntryID: UUID?
+    var order = [QueueEntry](), failedEntryIds = Set<UUID>()
+    var repeatMode = RepeatMode.off
+    var loaded: Int?, message: String?
+    let player = Deck(), streamCache = Deck(), audioSession = Deck(), nowPlaying = Deck(), scrobbler = Deck()
+    let watchdog = PlaybackWatchdog()
+    func sourceUsesOldAddress(_ item: PreparedItem) -> Bool { true }
+    func handleFailure(_ item: PreparedItem, error: Error) { seekTarget = nil; message = "timeout" }
+    func isPlayable(_ song: Song) -> Bool { true }
+    func recoverySource(for song: Song, fallback: Bool) -> ResolvedSource? { resolve(song) }
+    func retryWaitingPlayback() {}
+    func waitForPlayableSource(immediate: Bool) {}
+    func load(index: Int, autoplay: Bool, silent: Bool = false) { loaded = index }
+    func report(_ text: String) { message = text }
+    func stopPlayer() { tracked = nil; watchdog.itemChanged() }
+    func saveQueueSoon() {}
+    func prepareGaplessNext() {}
+    func releaseStartupWork() {}
     var userWantsPlaying = true
     var seekTarget: TimeInterval?
     var services = TestServices()
-    var trackedNetworkChangeCount = 0
-    var trackedBaseURL: URL?
+    var endOfSongArmed = false
+    let sleepTimer = Deck()
+    func settleAutoMix(keepIncoming: Bool) {}
+    func cancelMix(reprepare: Bool) {}
+    func finishQueue() { loaded = -1 }
+    func handleFailure(_ item: PreparedItem) { message = "unexpected end" }
     private(set) var activation: (title: String, autoplay: Bool, time: TimeInterval)?
 
     func elapsedNow() -> TimeInterval { 30 }
     func resolve(_ song: Song) -> ResolvedSource? { ResolvedSource() }
     func checkNextPreparedAddress() {}
     func activate(entry: QueueEntry, resolved: ResolvedSource, autoplay: Bool, startAt: TimeInterval) {
+        watchdog.itemChanged()
         activation = (entry.song.title, autoplay, startAt)
     }
 '''
@@ -101,29 +174,92 @@ RUNNER = r'''
         replacement.revision = UUID()
         precondition(replacement.positionIndex(position) == nil)
 
-        for scenario in ["skip", "clear", "change account", "pause and seek"] {
+        for scenario in ["success", "skip", "clear", "change account", "pause and seek"] {
             let engine = PlayerEngine()
             let startingItem = PreparedItem(Song(title: "A"))
             engine.tracked = startingItem
             let resolver = ResolverGate()
             engine.services.reresolveAddress = { await resolver.resolve() }
-            let retry = Task { await engine.retryCurrentStreamAfterHandoff(for: startingItem, reason: "fixture") }
+            precondition(engine.watchdog.tryHandoff(startingItem, engine: engine, reason: "fixture"))
             await resolver.waitUntilCalled()
-            engine.userWantsPlaying = false
+            if scenario == "pause and seek" { engine.userWantsPlaying = false }
             if scenario == "skip" { engine.tracked = PreparedItem(Song(title: "B")) }
             if scenario == "clear" { engine.tracked = nil }
             if scenario == "change account" { AppModel.shared?.accountActivation += 1 }
             if scenario == "pause and seek" { engine.seekTarget = 78 }
             await resolver.unblock()
-            let recovered = await retry.value
-            if scenario == "pause and seek" {
-                precondition(recovered && engine.activation?.title == "A")
-                precondition(engine.activation?.autoplay == false && engine.activation?.time == 78)
+            while engine.watchdog.hasActiveWork { await Task.yield() }
+            if scenario == "success" {
+                precondition(engine.activation?.title == "A" && engine.activation?.time == 30)
             } else {
-                precondition(!recovered && engine.activation == nil)
+                precondition(engine.activation == nil)
             }
         }
-        print("Queue revision, duplicate entries and four delayed playback handoffs passed")
+        let a = PreparedItem(Song(title: "A", isYouTube: true))
+        let b = PreparedItem(Song(title: "B", isYouTube: true))
+        let engine = PlayerEngine()
+        engine.order = [a.entry, b.entry]
+        engine.tracked = a
+        engine.selectForPlayback(a.entry)
+        precondition(engine.loadCandidates(start: 0, autoplay: true, scanBackward: false) == [0])
+        precondition(engine.loadCandidates(start: 0, autoplay: false, scanBackward: false) == [0, 1])
+        engine.advanceAfterEnd()
+        precondition(engine.loaded == nil && engine.message == "unexpected end")
+        a.startedOnce = true
+        engine.advanceAfterEnd()
+        precondition(engine.loaded == 1 && engine.selectedYouTubeEntryID == nil)
+        engine.message = nil
+        engine.loaded = nil
+        a.startedOnce = false
+        engine.selectForPlayback(a.entry)
+        let w = engine.watchdog
+        precondition(PlaybackWatchdog.classify(YouTubeError.http(404), httpStatus: nil) == .expiredURL)
+        precondition(PlaybackWatchdog.classify(nil, httpStatus: 404) == .expiredURL)
+        w.deferPreparation(b.entry.id, untilNextSong: true)
+        precondition(!w.canPrepare(b.entry.id) && engine.naturalNextIndex() == 1)
+        engine.repeatMode = .one
+        precondition(engine.naturalNextIndex() == 0)
+        engine.repeatMode = .off
+        w.recordFailure(a, position: 0, message: "expired", kind: .expiredURL, engine: engine)
+        engine.tracked = b
+        engine.selectForPlayback(b.entry)
+        engine.finishFailedItem(a, position: 0, message: "stale", permanent: false)
+        precondition(engine.message == nil && engine.tracked === b && w.canPrepare(b.entry.id))
+
+        engine.tracked = a
+        engine.selectForPlayback(a.entry)
+        for _ in 0..<3 {
+            w.recordFailure(a, position: 0, message: "404", kind: .expiredURL, engine: engine)
+            while w.hasActiveWork { await Task.yield() }
+        }
+        precondition(engine.activation?.title == "A" && engine.loaded == nil)
+        precondition(!engine.userWantsPlaying && engine.retryEntryID == a.entry.id)
+        precondition(engine.message?.contains("404") == true && !w.isRecovering)
+        engine.selectForPlayback(a.entry)
+        engine.userWantsPlaying = true
+        engine.tracked = a
+        a.item.awaitingServerAudio = true
+        for second in 0...44 {
+            w.now = Double(second)
+            w.tick(engine)
+            precondition(!w.hasActiveWork && engine.retryEntryID == nil)
+        }
+        w.now = 45
+        w.tick(engine)
+        precondition(engine.retryEntryID == a.entry.id && engine.loaded == nil)
+        engine.selectForPlayback(a.entry)
+        engine.userWantsPlaying = true
+        engine.tracked = a
+        engine.seekTarget = 10
+        w.tick(engine)
+        w.now += 46
+        w.tick(engine)
+        precondition(engine.message == "timeout")
+        engine.tracked = b
+        engine.order = [b.entry, a.entry]
+        engine.finishFailedItem(b, position: 0, message: "automatic", permanent: false)
+        precondition(engine.loaded == 1)
+        print("Queue identity, delayed handoffs, selection, retry, preload, stall and seek checks passed")
     }
 }
 '''
@@ -131,12 +267,18 @@ RUNNER = r'''
 
 def main():
     source = (PLAYBACK / "PlayerEngine+Playback.swift").read_text()
-    start = source.index("    func retryCurrentStreamAfterHandoff(")
-    end = source.index("    func handleFailure(", start)
+    engine = (PLAYBACK / "PlayerEngine.swift").read_text()
+    watchdog = (PLAYBACK / "PlaybackWatchdog.swift").read_text().replace("import AVFoundation", "")
+    watchdog = watchdog.replace("private func tick(", "func tick(").replace(
+        "private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }", "var now: TimeInterval = 0")
+    methods = engine[engine.index("    func selectForPlayback"):engine.index("    var currentRadio:")]
+    methods += source[source.index("    func nextExplicitIndex"):source.index("    // MARK: Loading")]
+    methods += source[source.index("    func advanceAfterEnd"):source.index("    // MARK: Cache feeding")]
+    methods += source[source.index("    private func parkYouTubeFailure"):source.rindex("}")]
     with tempfile.TemporaryDirectory(prefix="duet-playback-check-") as folder:
         fixture = Path(folder) / "PlaybackProbe.swift"
         binary = Path(folder) / "playback-probe"
-        fixture.write_text(FIXTURE + source[start:end] + RUNNER)
+        fixture.write_text(FIXTURE + methods + RUNNER + watchdog)
         subprocess.run(
             ["swiftc", "-parse-as-library", str(PLAYBACK / "PlayQueueStore.swift"), str(fixture), "-o", str(binary)],
             check=True,

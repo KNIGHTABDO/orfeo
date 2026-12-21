@@ -421,7 +421,7 @@ struct ArtistDetailView: View {
 
                 if let seed = allSongs.randomElement() {
                     Button {
-                        Task { await player.startStation(from: seed) }
+                        player.startStation(from: seed)
                     } label: {
                         Label("Start Station", systemImage: "dot.radiowaves.left.and.right")
                     }

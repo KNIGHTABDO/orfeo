@@ -93,6 +93,26 @@ final class PlayerEngine {
     var source: AudioSource = .streaming
     var formatDescription = ""
     var lastError: String?
+    var retryEntryID: UUID?
+    @ObservationIgnored var selectedYouTubeEntryID: UUID?
+
+    var offersRetry: Bool { retryEntryID != nil && retryEntryID == currentEntry?.id }
+    var bufferingYouTube: Bool { isBuffering && currentSong?.isYouTube == true }
+    var transportSymbol: String {
+        if offersRetry { return "arrow.clockwise" }
+        return showsPauseControl ? "pause.fill" : "play.fill"
+    }
+    var transportLabel: String {
+        if offersRetry { return "Retry playback" }
+        if bufferingYouTube { return "Buffering, tap to pause" }
+        return showsPauseControl ? "Pause" : "Play"
+    }
+
+    func selectForPlayback(_ entry: QueueEntry) {
+        retryEntryID = nil
+        selectedYouTubeEntryID = entry.song.isYouTube ? entry.id : nil
+        if entry.song.isYouTube { watchdog.restart(entry.id) }
+    }
     var currentRadio: RadioStation?
     var isScrubbing = false
     var serverQueueAvailable = false
@@ -350,6 +370,8 @@ final class PlayerEngine {
         repeatMode = .off
         playerNotice = nil
         lastError = nil
+        selectedYouTubeEntryID = nil
+        retryEntryID = nil
         localSavedAt = nil
         lastSavedQueueSignature = nil
         savedQueueRevision = nil
@@ -461,6 +483,7 @@ final class PlayerEngine {
             order = entries
             currentIndex = start
         }
+        selectForPlayback(order[currentIndex])
         beginPlayback(startingAt: intent)
         load(index: currentIndex, autoplay: true)
         saveQueueNow()
@@ -528,6 +551,10 @@ final class PlayerEngine {
 
     func resume() {
         guard !order.isEmpty else { return }
+        if !userWantsPlaying, let entry = currentEntry, entry.song.isYouTube,
+           offersRetry || tracked == nil {
+            selectForPlayback(entry)
+        }
         let wasPlaying = player.timeControlStatus == .playing
         if !userWantsPlaying, let entry = currentEntry { failedEntryIds.remove(entry.id) }
         beginPlayback()
@@ -606,6 +633,7 @@ final class PlayerEngine {
             finishQueue()
             return
         }
+        selectForPlayback(order[target])
         beginPlayback(startingAt: intent)
         // Fast path: the gapless next item is already prepared.
         if playbackAllowed, repeatMode != .one, let prepared = nextPrepared, order.indices.contains(target),
@@ -631,6 +659,7 @@ final class PlayerEngine {
             return
         }
         let target = currentIndex > 0 ? currentIndex - 1 : order.count - 1
+        selectForPlayback(order[target])
         beginPlayback(startingAt: intent)
         load(index: target, autoplay: true, scanBackward: true)
     }
@@ -651,6 +680,7 @@ final class PlayerEngine {
         seekTarget = target
         watchdog.cancelWork()
         currentTime = target
+        if tracked.youtubeLoader != nil, !tracked.startedOnce { tracked.startupTiming?.baseline = target }
         tracked.quickStart = true
         tracked.kicks = 0
         tracked.lastKickUptime = -.infinity

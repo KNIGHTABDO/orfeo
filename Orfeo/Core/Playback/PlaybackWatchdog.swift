@@ -18,8 +18,10 @@ final class PlaybackWatchdog {
     private var work: Task<Void, Never>?
     private var generation = 0
     private var entryID: UUID?
+    private var seekWait: (generation: Int, since: TimeInterval)?
     private var failure: Failure?
     private var attempts = 0
+    private let youtubeRetryLimit = 2
     private let backoff: [TimeInterval] = [0.5, 1, 2, 4]
     private var sample: (time: TimeInterval, position: TimeInterval)?
     private var stalledFor: TimeInterval = 0
@@ -70,6 +72,12 @@ final class PlaybackWatchdog {
         handoffHistory.removeAll()
     }
 
+    func restart(_ id: UUID) {
+        itemChanged()
+        entryID = nil
+        select(id)
+    }
+
     func didActivate(_ id: UUID) {
         select(id)
         if rung == 4 { retryProbeTime = now + 8 }
@@ -85,8 +93,8 @@ final class PlaybackWatchdog {
 
     func noteStall() { stalledNotification = true }
 
-    func deferPreparation(_ id: UUID) {
-        delayedPreparation = (id, now + 4)
+    func deferPreparation(_ id: UUID, untilNextSong: Bool = false) {
+        delayedPreparation = (id, untilNextSong ? .infinity : now + 4)
     }
 
     func canPrepare(_ id: UUID) -> Bool {
@@ -154,6 +162,7 @@ final class PlaybackWatchdog {
     private func select(_ id: UUID) {
         guard entryID != id else { return }
         entryID = id
+        if delayedPreparation?.until == .infinity { delayedPreparation = nil }
         attempts = 0
         resetStall()
     }
@@ -173,6 +182,17 @@ final class PlaybackWatchdog {
     }
 
     private func tick(_ engine: PlayerEngine) {
+        // A resume seek can be pending before AVPlayer has even loaded metadata.
+        // Without a deadline it disables every other watchdog check indefinitely.
+        if let item = engine.tracked, item.youtubeLoader != nil, engine.playbackAllowed,
+           !engine.isScrubbing, engine.seekTarget != nil {
+            if seekWait?.generation != engine.seekGeneration { seekWait = (engine.seekGeneration, now) }
+            if let seekWait, now - seekWait.since >= 45 {
+                engine.handleFailure(item, error: URLError(.timedOut))
+            }
+        } else {
+            seekWait = nil
+        }
         guard canRecover(engine) else {
             sample = nil
             progressingFor = 0
@@ -222,7 +242,8 @@ final class PlaybackWatchdog {
         stalledFor += delta
         // The server prepares a cold file before answering its first range. Reloading
         // at 8s or 20s only repeats that request. Keep the overall 45s stall limit.
-        if stalledFor >= 8, stalledFor < 45, item.youtubeLoader?.awaitingServerAudio == true { return }
+        if let loader = item.youtubeLoader, stalledFor >= 8, stalledFor < 45,
+           loader.awaitingServerAudio || loader.resolvingSource { return }
         if stalledFor >= 45, rung < 4 || retryProbeTime.map({ time >= $0 }) == true {
             rung = 4
             retryProbeTime = nil
@@ -241,7 +262,8 @@ final class PlaybackWatchdog {
     }
 
     private func recoverFailure(_ failure: Failure, item: PreparedItem, engine: PlayerEngine) {
-        if failure.kind == .decode || attempts >= backoff.count {
+        let limit = item.youtubeLoader == nil ? backoff.count : youtubeRetryLimit
+        if (failure.kind == .decode && item.youtubeLoader == nil) || attempts >= limit {
             engine.finishFailedItem(item, position: failure.position, message: failure.message,
                                     permanent: failure.kind == .decode)
             return
@@ -260,9 +282,15 @@ final class PlaybackWatchdog {
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             }
             guard let self, let item, valid(), engine.tracked === item else { return }
-            if delay > 0 { self.attempts += 1 }
+            if item.youtubeLoader != nil, self.attempts >= self.youtubeRetryLimit {
+                engine.finishFailedItem(item, position: position, message: "The stream stopped responding.", permanent: false)
+                return
+            }
+            if delay > 0 || item.youtubeLoader != nil { self.attempts += 1 }
             if let id = entry.song.youTubeVideoId {
-                await YouTubeMusic.shared.invalidate(videoId: id)
+                if let failed = item.youtubeLoader?.playbackStream {
+                    await YouTubeMusic.shared.prepareRetry(videoId: id, failed: failed)
+                }
             } else if item.resolved.kind == .streaming, !engine.services.isInternetOffline {
                 let addressChanged = engine.sourceUsesOldAddress(item)
                 if engine.services.isOffline || addressChanged || (refreshAddress && self.attempts == 1)
@@ -316,8 +344,8 @@ final class PlaybackWatchdog {
     }
 
     static func classify(_ error: Error?, httpStatus: Int?) -> FailureKind {
-        if case .http(let status)? = error as? YouTubeError, status == 403 || status == 410 { return .expiredURL }
-        if httpStatus == 403 || httpStatus == 410 { return .expiredURL }
+        if case .http(let status)? = error as? YouTubeError, [403, 404, 410].contains(status) { return .expiredURL }
+        if httpStatus == 403 || httpStatus == 404 || httpStatus == 410 { return .expiredURL }
         guard let error else { return .other }
         let nsError = error as NSError
         if nsError.domain == NSURLErrorDomain { return .network }

@@ -15,15 +15,28 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
     private let serverOnly: Bool
     private var requests: [ObjectIdentifier: AVAssetResourceLoadingRequest] = [:]
     private var opening: Task<Void, Never>?
+    // Don't keep reissuing a failed speculative range while an earlier read is pending.
+    private var failedReadAhead = Set<Int64>()
     private var reads: [ClosedRange<Int64>: Task<Void, Never>] = [:]
     private var blocks: [Block] = []
-    private var stream: YTStream?
+    private var stream: YTStream? {
+        didSet { timingLock.withLock { activeStream = stream } }
+    }
+    private var activeStream: YTStream?
+    var playbackStream: YTStream? { timingLock.withLock { activeStream } }
     private var length: Int64 = 0
     private var entityTag: String?
     private var delivered = false
     private let timingLock = NSLock()
     private var firstResponse: TimeInterval?
     private var usingServer = false
+    private var loadingError: Error?
+    private var generation = 0
+
+    // AVFoundation may wrap the delegate error in a generic URL-not-found error.
+    var failure: Error? { timingLock.withLock { loadingError } }
+    var resolvingSource: Bool { timingLock.withLock { !opened && loadingError == nil } }
+    private var opened = false
 
     var awaitingServerAudio: Bool { timingLock.withLock { usingServer && firstResponse == nil } }
 
@@ -54,6 +67,10 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
 
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
                         shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
+        if let failure {
+            request.finishLoading(with: failure)
+            return true
+        }
         requests[ObjectIdentifier(request)] = request
         if stream != nil { drain() }
         else if opening == nil { open() }
@@ -62,13 +79,20 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
 
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader, didCancel request: AVAssetResourceLoadingRequest) {
         requests[ObjectIdentifier(request)] = nil
-        if requests.isEmpty {
-            opening?.cancel()
-            for task in reads.values { task.cancel() }
-        }
+        if requests.isEmpty { cancelTransfers() }
+    }
+
+    private func cancelTransfers() {
+        generation &+= 1
+        opening?.cancel()
+        opening = nil
+        for task in reads.values { task.cancel() }
+        reads.removeAll()
+        progressiveRange = nil
     }
 
     private func open() {
+        let generation = self.generation
         let videoId = self.videoId
         let serverOnly = self.serverOnly
         opening = Task.detached(priority: .userInitiated) { [weak self] in
@@ -87,10 +111,13 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                 let head = await YouTubeMusic.shared.head(videoId: videoId, url: stream.url)
                 try Task.checkCancellation()
                 self?.queue.async { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.generation == generation else { return }
                     self.opening = nil
                     self.stream = stream
-                    self.timingLock.withLock { self.usingServer = stream.client == "server" }
+                    self.timingLock.withLock {
+                        self.usingServer = stream.client == "server"
+                        self.opened = true
+                    }
                     self.length = head?.total ?? stream.contentLength ?? 0
                     if let head, !head.data.isEmpty {
                         self.entityTag = head.entityTag
@@ -100,13 +127,10 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                 }
             } catch {
                 self?.queue.async { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.generation == generation else { return }
                     self.opening = nil
-                    if Self.isCancellation(error) {
-                        if !self.requests.isEmpty { self.open() }
-                    } else {
-                        self.failAll(error)
-                    }
+                    // Locally cancelled opens were already discarded by the generation guard.
+                    self.failAll(error)
                 }
             }
         }
@@ -172,7 +196,9 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
 
     private func schedule(at offset: Int64, from stream: YTStream) {
         var offset = offset
+        let demanded = offset
         for _ in 0..<3 where offset < length {
+            if offset != demanded, failedReadAhead.contains(offset) { break }
             if let block = blocks.first(where: { $0.range.contains(offset) }) {
                 offset = block.range.upperBound + 1
                 continue
@@ -191,9 +217,11 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
 
     private func read(_ range: ClosedRange<Int64>, from stream: YTStream) {
         guard reads[range] == nil, reads.count < 3 else { return }
+        failedReadAhead.remove(range.lowerBound)
         let reserved = reads.keys.reduce(0) { $0 + Int($1.upperBound - $1.lowerBound + 1) }
             + Int(range.upperBound - range.lowerBound + 1)
         trimBlocks(reserving: reserved)
+        let generation = self.generation
         let videoId = self.videoId
         let progressive = progressiveRange == nil && (!delivered || range.lowerBound < (512 << 10))
         if progressive { progressiveRange = range }
@@ -204,7 +232,8 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                 if progressive {
                     onData = { [weak self] source, offset, chunk in
                         self?.queue.async { [weak self] in
-                            self?.received(source, offset: offset, chunk: chunk)
+                            guard let self, self.generation == generation else { return }
+                            self.received(source, replacing: stream.url, offset: offset, chunk: chunk)
                         }
                     }
                 } else {
@@ -214,12 +243,15 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
             } catch {
                 result = .failure(error)
             }
-            self?.queue.async { [weak self] in self?.completed(range, result) }
+            self?.queue.async { [weak self] in
+                guard let self, self.generation == generation else { return }
+                self.completed(range, result, replacing: stream.url)
+            }
         }
     }
 
-    private func received(_ source: YTStream, offset: Int64, chunk: YouTubeRangeTransfer.Chunk) {
-        guard !requests.isEmpty, accepts(source, chunk: chunk) else { return }
+    private func received(_ source: YTStream, replacing url: URL, offset: Int64, chunk: YouTubeRangeTransfer.Chunk) {
+        guard !requests.isEmpty, accepts(source, replacing: url, chunk: chunk) else { return }
         let range = offset...(offset + Int64(chunk.data.count) - 1)
         if !blocks.contains(where: { $0.range.contains(offset) && $0.range.contains(range.upperBound) }) {
             blocks.append(Block(range: range, data: chunk.data))
@@ -228,7 +260,7 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
         drain()
     }
 
-    private func accepts(_ source: YTStream, chunk: YouTubeRangeTransfer.Chunk) -> Bool {
+    private func accepts(_ source: YTStream, replacing url: URL, chunk: YouTubeRangeTransfer.Chunk) -> Bool {
         let changed = (length > 0 && chunk.total != length)
             || (entityTag != nil && chunk.entityTag != entityTag)
             || (delivered && stream.map { !Self.sameRepresentation($0, source) } == true)
@@ -236,7 +268,9 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
             failAll(YouTubeError.representationChanged)
             return false
         }
-        if stream == nil || (stream?.expires ?? .distantPast) <= source.expires { stream = source }
+        // Expiration is not a version. A renewed URL can expire sooner, and a
+        // late success from another read of the old URL must not restore it.
+        if stream?.url == url { stream = source }
         length = chunk.total
         if entityTag == nil { entityTag = chunk.entityTag }
         return true
@@ -247,23 +281,24 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
         while total > (8 << 20), !blocks.isEmpty { total -= blocks.removeFirst().data.count }
     }
 
-    private func completed(_ range: ClosedRange<Int64>, _ result: Result<(YTStream, YouTubeRangeTransfer.Chunk), Error>) {
+    private func completed(_ range: ClosedRange<Int64>, _ result: Result<(YTStream, YouTubeRangeTransfer.Chunk), Error>,
+                           replacing url: URL) {
         reads[range] = nil
         if progressiveRange == range { progressiveRange = nil }
         switch result {
         case .success(let (newStream, chunk)):
-            guard accepts(newStream, chunk: chunk) else { return }
+            guard accepts(newStream, replacing: url, chunk: chunk) else { return }
             blocks.removeAll { range.contains($0.range.lowerBound) && range.contains($0.range.upperBound) }
             blocks.append(Block(range: range.lowerBound...(range.lowerBound + Int64(chunk.data.count) - 1), data: chunk.data))
             trimBlocks(reserving: reads.keys.reduce(0) { $0 + Int($1.upperBound - $1.lowerBound + 1) })
         case .failure(let error):
-            if !Self.isCancellation(error),
-               requests.values.contains(where: {
-                   $0.dataRequest.map { range.contains($0.currentOffset) } ?? (length == 0)
-               }) {
+            if requests.values.contains(where: {
+                length == 0 || ($0.dataRequest.map { range.contains($0.currentOffset) } ?? false)
+            }) {
                 failAll(error)
                 return
             }
+            failedReadAhead.insert(range.lowerBound)
         }
         drain()
     }
@@ -272,7 +307,8 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
         Log.playback.warning("YouTube \(self.videoId) loading failed: \(error.localizedDescription)")
         let failed = Array(requests.values)
         requests.removeAll()
-        for task in reads.values { task.cancel() }
+        timingLock.withLock { loadingError = error }
+        cancelTransfers()
         for request in failed { request.finishLoading(with: error) }
     }
 
@@ -288,14 +324,14 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                 let source = current
                 let chunk: YouTubeRangeTransfer.Chunk
                 if let onData {
-                    chunk = try await YouTubeRangeTransfer.shared.fetch(source, range: range) { offset, chunk in
+                    chunk = try await YouTubeRangeTransfer.shared.fetch(source, range: range, strict: true) { offset, chunk in
                         onData(source, offset, chunk)
                     }
                 } else {
-                    chunk = try await YouTubeRangeTransfer.shared.fetch(source, range: range)
+                    chunk = try await YouTubeRangeTransfer.shared.fetch(source, range: range, strict: true)
                 }
                 return (source, chunk)
-            } catch let YouTubeError.http(status) where [403, 404, 410].contains(status) && current.client != "server" && renewals < 2 {
+            } catch let YouTubeError.http(status) where [403, 404, 410].contains(status) && current.client != "server" && renewals < 1 {
                 renewals += 1
                 let replacement = try await YouTubeMusic.shared.renew(videoId: videoId, expired: current, status: status)
                 guard sameRepresentation(current, replacement) else { throw YouTubeError.representationChanged }
@@ -303,7 +339,7 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                 current = replacement
             } catch let error as URLError where [.timedOut, .networkConnectionLost, .notConnectedToInternet,
                                                   .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed].contains(error.code)
-                && retries < 3 {
+                && retries < 2 {
                 try await Task.sleep(nanoseconds: UInt64(500_000_000) << retries)
                 retries += 1
             } catch {

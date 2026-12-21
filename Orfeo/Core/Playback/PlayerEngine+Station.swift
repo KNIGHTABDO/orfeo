@@ -15,15 +15,15 @@ extension PlayerEngine {
         return nil
     }
 
-    func startStation(from song: Song) async {
-        await startStation(from: song, playing: song)
+    func startStation(from song: Song) {
+        startStation(from: song, playing: song)
     }
 
-    func startYouTubeSearchRadio(from song: Song, libraryMatch: Song?) async {
-        await startStation(from: song, playing: preferredYouTubeSong(song, libraryMatch: libraryMatch))
+    func startYouTubeSearchRadio(from song: Song, libraryMatch: Song?) {
+        startStation(from: song, playing: preferredYouTubeSong(song, libraryMatch: libraryMatch))
     }
 
-    private func startStation(from song: Song, playing first: Song) async {
+    private func startStation(from song: Song, playing first: Song) {
         stationRefillTask?.cancel()
         stationRefillTask = nil
         play([first], startAt: 0, shuffle: false)
@@ -38,14 +38,13 @@ extension PlayerEngine {
             guard stationSeed?.id == song.id, order.first?.id == entry else { return }
             let known = Set(order.map(\.song.id))
             let fresh = picks.filter { !known.contains($0.id) }
-            if picks.isEmpty {
+            if picks.isEmpty, !song.isYouTube {
                 report("No similar songs found for \(song.title).")
             } else if !fresh.isEmpty {
                 enqueue(fresh, next: false)
             }
         }
         stationRefillTask = task
-        await task.value
     }
 
     func endStation() {

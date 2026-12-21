@@ -39,8 +39,7 @@ struct EqualizerView: View {
             }
             .disabled(!settings.eqEnabled)
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.groupedBackground.ignoresSafeArea())
+        .livingFormBackground()
         .navigationTitle("Equalizer")
         .navigationBarTitleDisplayMode(.inline)
         .sensoryFeedback(.selection, trigger: settings.eqPreset)

@@ -46,7 +46,7 @@ struct ArtistDetailView: View {
                 )
             }
         }
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.library)
         .toolbar(.visible, for: .navigationBar)
         .toolbarBackground(.hidden, for: .navigationBar)
         .scrollEdgeEffectStyle(.soft, for: .top)
@@ -122,7 +122,6 @@ struct ArtistDetailView: View {
                     Spacer().frame(height: 32)
                 }
                 .padding(.top, 20)
-                .background(Theme.background)
             }
         }
         .ignoresSafeArea(edges: .top)

@@ -36,6 +36,7 @@ struct DuplicateSongsView: View {
                                        description: Text("Every song in your library is stored once."))
             }
         }
+        .livingFormBackground()
         .navigationTitle("Duplicate Songs")
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {

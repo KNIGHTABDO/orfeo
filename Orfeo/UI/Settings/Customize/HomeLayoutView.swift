@@ -28,6 +28,7 @@ struct HomeLayoutView: View {
         }
         .listStyle(.insetGrouped)
         .environment(\.editMode, .constant(.active))
+        .livingFormBackground()
         .navigationTitle("Home Layout")
         .navigationBarTitleDisplayMode(.inline)
     }

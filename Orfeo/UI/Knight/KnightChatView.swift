@@ -95,7 +95,7 @@ struct KnightChatView: View {
                 AppNotifications.shared.clearKnight(conversationId: conversationId)
             }
         }
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.knight)
         .navigationTitle(conversation?.title ?? "Knight")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

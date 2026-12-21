@@ -113,7 +113,7 @@ struct SongsView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.library)
         .navigationTitle("Songs")
         .songSelection(selection, songs: songs)
         .searchable(text: $searchText, prompt: "Search in Songs")

@@ -142,6 +142,7 @@ struct PlaybackSettingsSheet: View {
                     Text("Downloads the next songs in the background so playback doesn't stall on a weak connection.")
                 }
             }
+            .livingFormBackground(.settings)
             .navigationTitle("Playback Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

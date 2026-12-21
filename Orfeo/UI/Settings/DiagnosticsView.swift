@@ -135,8 +135,7 @@ struct DiagnosticsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.groupedBackground.ignoresSafeArea())
+        .livingFormBackground()
         .navigationTitle("Diagnostics")
         .task {
             logLines = Log.recentLines

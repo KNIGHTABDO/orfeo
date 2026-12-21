@@ -58,6 +58,7 @@ struct NotificationSettingsView: View {
             }
         }
         .listStyle(.insetGrouped)
+        .livingFormBackground()
         .navigationTitle("Notifications")
         .navigationBarTitleDisplayMode(.inline)
         .task { await notifications.refreshAuthorization() }

@@ -52,7 +52,7 @@ struct FavoriteArtistsView: View {
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .background(Theme.background.ignoresSafeArea())
+            .livingBackground(.library)
             .overlay(alignment: .trailing) {
                 if sortOrder == .name && sections.count > 1 && query.isLoaded {
                     AlphabetIndexScrubber(

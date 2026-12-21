@@ -36,7 +36,7 @@ struct ReplayView: View {
             .padding(.vertical, 12)
             .animation(.smooth, value: stats)
         }
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.library)
         .navigationTitle("Knight Replay")
         .navigationBarTitleDisplayMode(.large)
         .scrollEdgeEffectStyle(.soft, for: .top)

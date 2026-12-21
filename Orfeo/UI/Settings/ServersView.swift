@@ -191,8 +191,7 @@ struct ServersView: View {
         }
         .observing(counts)
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.groupedBackground.ignoresSafeArea())
+        .livingFormBackground()
         .navigationTitle("Manage Servers")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

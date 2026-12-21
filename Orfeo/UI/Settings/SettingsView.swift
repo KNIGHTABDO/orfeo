@@ -208,8 +208,7 @@ struct SettingsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.groupedBackground.ignoresSafeArea())
+        .livingFormBackground()
         .navigationTitle("Settings")
         .task {
             await serverInfo.fetchIfNeeded(app: app)

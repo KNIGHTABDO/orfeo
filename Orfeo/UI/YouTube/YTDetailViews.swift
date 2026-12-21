@@ -34,6 +34,7 @@ struct YTAlbumView: View {
                 ToolbarItem(placement: .topBarTrailing) { YTAddAllMenu(songs: songs) }
             }
         }
+        .livingBackground(.youTube)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .scrollEdgeEffectStyle(.soft, for: .top)
@@ -78,6 +79,7 @@ struct YTArtistView: View {
             }
             .navigationTitle(page.name)
         }
+        .livingBackground(.youTube)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .scrollEdgeEffectStyle(.soft, for: .top)
@@ -150,6 +152,7 @@ struct YTGridView: View {
                 .modifier(YouTubeLibraryMatching(songs: grid.items.compactMap { if case .song(let song) = $0 { return song.song }; return nil }))
             }
         }
+        .livingBackground(.youTube)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.large)
     }
@@ -167,6 +170,7 @@ struct YTSongsView: View {
                     .padding(.vertical, 12)
             }
         }
+        .livingBackground(.youTube)
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.large)
     }

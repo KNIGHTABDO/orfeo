@@ -7,6 +7,7 @@ struct YTPlaylistView: View {
         YTLoader(id: browseId, load: { [browseId] in try await YouTubeMusic.shared.playlist(browseId) }) { page in
             YTPlaylistTracks(page: page).id(browseId)
         }
+        .livingBackground(.youTube)
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(.hidden, for: .navigationBar)
         .scrollEdgeEffectStyle(.soft, for: .top)

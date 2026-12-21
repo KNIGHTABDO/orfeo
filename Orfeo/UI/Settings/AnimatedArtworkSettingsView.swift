@@ -43,6 +43,7 @@ struct AnimatedArtworkSettingsView: View {
                 }
             }
         }
+        .livingFormBackground()
         .navigationTitle("Animated Artwork")
         .refreshable { await load() }
         .task(id: song?.albumId) { await load() }

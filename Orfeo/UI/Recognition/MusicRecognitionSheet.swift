@@ -40,8 +40,6 @@ struct MusicRecognitionSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Theme.background.ignoresSafeArea()
-
                 // Scrolls only when the content is taller than the sheet; otherwise stays vertically centered.
                 ScrollView {
                     Group {
@@ -63,6 +61,7 @@ struct MusicRecognitionSheet: View {
                 .defaultScrollAnchor(.center, for: .alignment)
                 .scrollBounceBehavior(.basedOnSize)
             }
+            .livingBackground(.library)
             .navigationTitle("Music Recognition")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

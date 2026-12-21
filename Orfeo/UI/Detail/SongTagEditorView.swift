@@ -54,6 +54,7 @@ struct SongTagEditorView: View {
                 }
             }
         }
+        .livingFormBackground(.library)
         .navigationTitle("Edit Info")
         .navigationBarTitleDisplayMode(.inline)
         .disabled(saving)

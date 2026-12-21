@@ -4,25 +4,33 @@ extension View {
     /// Screen background: the living cover colors when Settings › Background has this screen on,
     /// otherwise the plain theme background.
     func livingBackground(_ screen: LivingBackgroundSettings.Screen,
-                          source: LivingBackground.Source = .nowPlaying) -> some View {
-        modifier(LivingBackgroundModifier(screen: screen, source: source))
+                          source: LivingBackground.Source = .nowPlaying,
+                          fallback: Color = Theme.background) -> some View {
+        modifier(LivingBackgroundModifier(screen: screen, source: source, fallback: fallback))
+    }
+
+    /// Keep the native grouped cards and let the cover show through between them.
+    func livingFormBackground(_ screen: LivingBackgroundSettings.Screen = .settings) -> some View {
+        scrollContentBackground(.hidden)
+            .livingBackground(screen, fallback: Theme.groupedBackground)
     }
 }
 
 private struct LivingBackgroundModifier: ViewModifier {
     let screen: LivingBackgroundSettings.Screen
     let source: LivingBackground.Source
+    let fallback: Color
 
     @Environment(PlayerEngine.self) private var player
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
-        content.background {
+        content.frame(maxWidth: .infinity, maxHeight: .infinity).background {
             if isActive {
                 LivingBackground(source: source)
                     .transition(.opacity)
             } else {
-                Theme.background.ignoresSafeArea()
+                fallback.ignoresSafeArea()
             }
         }
         .animation(.easeInOut(duration: 0.6), value: isActive)

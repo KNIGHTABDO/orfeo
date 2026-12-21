@@ -101,7 +101,7 @@ struct SongListView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.library)
         .navigationTitle(kind.title)
         .songSelection(selection, songs: songs)
         .refreshable { await app.pullToRefresh() }

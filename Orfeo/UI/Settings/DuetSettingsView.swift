@@ -77,8 +77,7 @@ struct DuetSettingsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.groupedBackground.ignoresSafeArea())
+        .livingFormBackground()
         .tint(Theme.accent)
         .navigationTitle("Streamora")
         .confirmationDialog("Sign Out of Streamora", isPresented: $confirmSignOut, titleVisibility: .visible) {

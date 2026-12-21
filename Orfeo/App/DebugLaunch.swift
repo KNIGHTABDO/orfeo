@@ -50,12 +50,9 @@ enum DebugLaunch {
         nav: TabNavigationModel,
         isRegular: Bool
     ) async {
-        switch screen {
-        case "home":
-            ui.selectedTab = .home
-        case "home-live":
-            // Home with a song playing, so the living background shows real cover colors (and moves).
-            ui.selectedTab = .home
+        // Use the same demo song on each "-live" route for artwork color comparisons.
+        let live = screen.hasSuffix("-live")
+        if live {
             if let database = app.database,
                let songs = try? await database.pool.read({ db -> [Song] in
                    guard let album = try LibraryQueries.albums(db, sort: .name, search: "", limit: 1).first else { return [] }
@@ -63,6 +60,13 @@ enum DebugLaunch {
                }), !songs.isEmpty {
                 app.player.play(songs, startAt: 0, shuffle: false)
             }
+        }
+        let destination = live ? String(screen.dropLast("-live".count)) : screen
+        switch destination {
+        case "home":
+            ui.selectedTab = .home
+        case "knight":
+            ui.selectedTab = .knight
         case "search":
             ui.selectedTab = .search
         case "discover":
@@ -139,7 +143,7 @@ enum DebugLaunch {
                 if let songs = albumContent?.songs, !songs.isEmpty {
                     app.player.play(songs, startAt: 0, shuffle: false)
                     app.player.pause()
-                    switch screen {
+                    switch destination {
                     case "player":
                         ui.playerPanel = .artwork
                     case "lyrics":
@@ -184,7 +188,7 @@ enum DebugLaunch {
         case "customize", "icons":
             ui.selectedTab = .settings
             nav.settings.append(Route.customize)
-            if screen == "icons" { nav.settings.append(Route.appIcons) }
+            if destination == "icons" { nav.settings.append(Route.appIcons) }
         case "server":
             // SettingsView is a stub; if it exposes a server status page push it, else just settings
             ui.selectedTab = .settings

@@ -82,6 +82,7 @@ struct YTMoodsAndGenresView: View {
                 .padding(.vertical, 16)
             }
         }
+        .livingBackground(.youTube)
         .navigationTitle("Moods & Genres")
         .navigationBarTitleDisplayMode(.large)
     }

@@ -70,7 +70,7 @@ struct AlbumsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(Theme.background.ignoresSafeArea())
+            .livingBackground(.library)
             .overlay(alignment: .trailing) {
                 if isScrubberVisible {
                     AlphabetIndexScrubber(

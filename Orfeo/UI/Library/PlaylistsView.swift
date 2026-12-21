@@ -117,7 +117,7 @@ struct PlaylistsView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.library)
         .navigationTitle("Playlists")
         .searchable(text: $searchText, prompt: "Search in Playlists")
         .refreshable { await app.pullToRefresh() }
@@ -171,6 +171,7 @@ struct PlaylistsView: View {
                             .textInputAutocapitalization(.words)
                     }
                 }
+                .livingFormBackground(.library)
                 .navigationTitle("New Playlist")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {

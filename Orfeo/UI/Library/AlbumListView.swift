@@ -36,7 +36,7 @@ struct AlbumListView: View {
             }
         }
         .scrollContentBackground(.hidden)
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.library)
         .navigationTitle(kind.title)
         .refreshable { await app.pullToRefresh() }
         .toolbar {

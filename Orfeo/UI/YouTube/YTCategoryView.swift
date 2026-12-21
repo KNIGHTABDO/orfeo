@@ -20,6 +20,6 @@ struct YTCategoryView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.large)
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.youTube)
     }
 }

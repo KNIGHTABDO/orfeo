@@ -89,8 +89,7 @@ struct HermesSettingsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.groupedBackground.ignoresSafeArea())
+        .livingFormBackground()
         .navigationTitle("Knight AI")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

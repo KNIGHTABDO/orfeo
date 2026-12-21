@@ -43,7 +43,7 @@ struct SongActionsMenu: View {
 
         Button {
             Haptics.impact(.light)
-            Task { await player.startStation(from: song) }
+            player.startStation(from: song)
         } label: {
             Label("Start Station", systemImage: "dot.radiowaves.left.and.right")
         }

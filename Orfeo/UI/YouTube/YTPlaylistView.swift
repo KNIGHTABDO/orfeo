@@ -35,18 +35,22 @@ private struct YTPlaylistTracks: View {
             LazyVStack(alignment: .leading, spacing: 24) {
                 YTCollectionHeader(title: page.title, subtitle: page.subtitle, detail: detail,
                                    thumbnail: page.thumbnail, songs: songs, onPlay: { shuffle in
-                    loadPages(all: true) { player.play($0, startAt: shuffle ? nil : 0, shuffle: shuffle) }
+                    if shuffle {
+                        let revision = player.playbackLoadRevision
+                        loadPages(all: true) {
+                            guard revision == player.playbackLoadRevision else { return }
+                            player.play($0, shuffle: true)
+                        }
+                    } else {
+                        playLoaded(songs, at: 0)
+                    }
                 })
                     .padding(.horizontal, Theme.margin)
                     .padding(.top, 8)
                     .disabled(isLoading)
                 YTSongList(songs: songs, playSelection: { loaded, index in
-                    loadPages(all: true) { full in
-                        let remainder = full.dropFirst(loaded.count)
-                        player.play(loaded + Array(remainder), startAt: index, shuffle: false)
-                    }
+                    playLoaded(loaded, at: index)
                 })
-                .disabled(isLoading)
                 if page.continuation != nil {
                     VStack(alignment: .leading, spacing: 8) {
                         if isLoading {
@@ -75,9 +79,19 @@ private struct YTPlaylistTracks: View {
         .onChange(of: app.accountActivation) { work?.cancel() }
     }
 
+    private func playLoaded(_ songs: [Song], at index: Int) {
+        player.play(songs, startAt: index)
+        // A second tap can reuse the in-flight page fetch. Only extend its own queue.
+        pendingQueue = (player.order.map(\.id), songs.count)
+        if !isLoading { loadPages(all: true) }
+    }
+
+    @State private var pendingQueue: (ids: [UUID], count: Int)?
+
     private func loadPages(all: Bool, action: (([Song]) -> Void)? = nil) {
         guard !isLoading else { return }
         guard page.continuation != nil else {
+            pendingQueue = nil
             action?(page.songs.map(\.song))
             return
         }
@@ -86,6 +100,11 @@ private struct YTPlaylistTracks: View {
         let account = app.accountActivation
         work = Task {
             defer {
+                if !Task.isCancelled, account == app.accountActivation, let pendingQueue,
+                   player.order.map(\.id) == pendingQueue.ids {
+                    player.enqueue(Array(page.songs.dropFirst(pendingQueue.count).map(\.song)))
+                }
+                pendingQueue = nil
                 isLoading = false
                 work = nil
             }
@@ -96,7 +115,7 @@ private struct YTPlaylistTracks: View {
                     seenTokens.insert(token)
                     page.songs += next.songs
                     page.continuation = next.continuation.flatMap { seenTokens.contains($0) ? nil : $0 }
-                    if !all { break }
+                    if !all && pendingQueue == nil { break }
                 }
                 action?(page.songs.map(\.song))
             } catch {

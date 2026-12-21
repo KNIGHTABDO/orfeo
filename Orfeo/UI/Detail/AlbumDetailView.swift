@@ -416,7 +416,7 @@ struct AlbumDetailView: View {
 
                 if let first = songs.first {
                     Button {
-                        Task { await player.startStation(from: first) }
+                        player.startStation(from: first)
                     } label: {
                         Label("Start Station", systemImage: "dot.radiowaves.left.and.right")
                     }

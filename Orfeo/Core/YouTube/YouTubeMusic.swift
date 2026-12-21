@@ -602,7 +602,11 @@ actor YouTubeMusic {
             group.addTask {
                 var stream = try await self.player(videoId, key: key, client: client, visitor: visitor)
                 try Task.checkCancellation()
-                let chunk = try await YouTubeRangeTransfer.shared.fetch(stream, range: 0...(Self.headBytes - 1))
+                let chunk = try await YouTubeRangeTransfer.shared.fetch(stream, range: 0...(Self.headBytes - 1), strict: true)
+                // HTTP success alone can be an error document. Only publish an MP4 candidate.
+                guard chunk.data.count >= 12, chunk.data[4..<8].elementsEqual("ftyp".utf8) else {
+                    throw YouTubeError.invalidResponse
+                }
                 stream.contentLength = chunk.total
                 let head = YTHead(url: stream.url, data: chunk.data, entityTag: chunk.entityTag, total: chunk.total)
                 return VerifiedStream(stream: stream, head: head)

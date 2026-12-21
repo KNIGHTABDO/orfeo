@@ -115,7 +115,7 @@ struct YTArtistView: View {
                 Button {
                     Haptics.impact(.medium)
                     if let seed = topSongs.first {
-                        Task { await player.startStation(from: seed) }
+                        player.startStation(from: seed)
                     }
                 } label: {
                     Label("Radio", systemImage: "dot.radiowaves.left.and.right")

@@ -2,6 +2,7 @@ import SwiftUI
 import GRDB
 
 struct SearchView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(PlayerEngine.self) private var player
     @Environment(LibraryRepository.self) private var library
     @Environment(DownloadManager.self) private var downloads
@@ -11,8 +12,6 @@ struct SearchView: View {
     @State private var query = ""
     @FocusState private var searchFocused: Bool
     @State private var retry = 0
-    @State private var suggestions: [String] = []
-    @State private var suggestionError = false
     @State private var recentSearches: [String] = []
     @State private var fallbackSession = SearchSession()
     @AppStorage("search_source") private var source: SearchSource = .library
@@ -69,7 +68,7 @@ struct SearchView: View {
 
     var body: some View {
         let playlistsQuery = library.playlists()
-        let matchedPlaylists = matchingPlaylists(playlistsQuery.value)
+        let matchedPlaylists = source == .library ? matchingPlaylists(playlistsQuery.value) : []
         let request = self.request
         let snapshot = self.snapshot
         let error = session.error(for: request)
@@ -86,10 +85,14 @@ struct SearchView: View {
                                message: error, actionTitle: "Try again") { retry &+= 1 }
                     .padding(.top, 32)
             }
-            if let snapshot {
+            if let snapshot, error == nil || request == snapshot.query {
                 let hasResults = self.hasResults(snapshot.results, playlists: matchedPlaylists)
                 searchContent(snapshot, scope: scopeBinding, playlists: matchedPlaylists)
-                    .opacity(loading ? 0.45 : 1)
+                    .id(source == .youTube ? snapshot.query : nil)
+                    .transition(.opacity)
+                    .animation(source == .youTube && !reduceMotion ? .easeOut(duration: 0.16) : nil, value: snapshot.query)
+                    .opacity(loading ? (source == .youTube ? 0.86 : 0.45) : 1)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: loading)
                     .allowsHitTesting(!loading)
                     .accessibilityHidden(loading)
                     .overlay(alignment: .topTrailing) {
@@ -120,14 +123,6 @@ struct SearchView: View {
         .navigationTitle("Search")
         .navigationBarTitleDisplayMode(.large)
         .searchable(text: $query, prompt: source == .youTube ? "Search YouTube Music" : "Artists, Albums, Songs and More")
-        .searchSuggestions {
-            if source == .youTube && searchFocused {
-                if suggestionError { Text("Couldn’t load suggestions").foregroundStyle(Theme.secondaryLabel) }
-                ForEach(suggestions, id: \.self) { suggestion in
-                    Text(suggestion).searchCompletion(suggestion)
-                }
-            }
-        }
         .searchFocused($searchFocused)
         .sensoryFeedback(.selection, trigger: scope)
         .sensoryFeedback(.selection, trigger: source)
@@ -149,22 +144,6 @@ struct SearchView: View {
         .onChange(of: source, initial: true) { _, source in session.sourceChanged(to: source) }
         .onChange(of: searchFocused) { _, focused in
             if focused, query.isEmpty, let snapshot { query = snapshot.query.text }
-        }
-        .task(id: searchFocused && source == .youTube ? request : nil) {
-            suggestions = []
-            suggestionError = false
-            guard searchFocused, source == .youTube, !request.text.isEmpty else { return }
-            do {
-                try await Task.sleep(for: .milliseconds(150))
-                let found = try await YouTubeMusic.shared.suggestions(request.text)
-                guard !Task.isCancelled else { return }
-                var seen = Set<String>()
-                suggestions = found.filter { seen.insert($0).inserted }
-            } catch {
-                guard !Task.isCancelled else { return }
-                Log.api.warning("YouTube suggestions failed: \(error.localizedDescription)")
-                suggestionError = true
-            }
         }
         .task(id: SearchTaskID(query: request, retry: retry)) {
             await session.search(request, library: library)

@@ -131,7 +131,8 @@ extension PlayerEngine {
         guard let range = ranges.first(where: { now >= $0.start.seconds - 0.25 && now < ($0.start + $0.duration).seconds }) else { return }
         let ahead = (range.start + range.duration).seconds - now
         let remaining = p.item.duration.seconds - now
-        let needed = p.quickStart ? Self.quickStartAhead : Self.stallRecoveryAhead
+        let startAhead = p.youtubeLoader == nil ? Self.quickStartAhead : 1.0
+        let needed = p.quickStart ? startAhead : Self.stallRecoveryAhead
         // Near the end of the song whatever is left counts as enough.
         guard ahead >= needed || (remaining.isFinite && remaining > 0 && ahead >= remaining - 0.25) else { return }
         let uptime = ProcessInfo.processInfo.systemUptime

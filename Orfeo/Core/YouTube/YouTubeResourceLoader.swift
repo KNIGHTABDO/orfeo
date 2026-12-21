@@ -23,6 +23,9 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
     private var delivered = false
     private let timingLock = NSLock()
     private var firstResponse: TimeInterval?
+    private var usingServer = false
+
+    var awaitingServerAudio: Bool { timingLock.withLock { usingServer && firstResponse == nil } }
 
     var firstMediaAt: TimeInterval? { timingLock.withLock { firstResponse } }
     private var progressiveRange: ClosedRange<Int64>?
@@ -39,10 +42,15 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
 
     static func url(videoId: String, serverOnly: Bool = false) -> URL? {
         let suffix = serverOnly ? "?server=1" : ""
-        return URL(string: "\(scheme)://\(videoId)/audio.m4a\(suffix)")
+        // Video IDs are case-sensitive. URL hosts can be normalized to lowercase.
+        return URL(string: "\(scheme)://video/\(videoId)/audio.m4a\(suffix)")
     }
 
-    static func videoId(in url: URL) -> String? { url.scheme == scheme ? url.host : nil }
+    static func videoId(in url: URL) -> String? {
+        guard url.scheme == scheme else { return nil }
+        if url.host == "video" { return url.deletingLastPathComponent().lastPathComponent }
+        return url.host // Previously queued URLs.
+    }
 
     func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
                         shouldWaitForLoadingOfRequestedResource request: AVAssetResourceLoadingRequest) -> Bool {
@@ -82,6 +90,7 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                     guard let self else { return }
                     self.opening = nil
                     self.stream = stream
+                    self.timingLock.withLock { self.usingServer = stream.client == "server" }
                     self.length = head?.total ?? stream.contentLength ?? 0
                     if let head, !head.data.isEmpty {
                         self.entityTag = head.entityTag
@@ -115,6 +124,14 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                 info.contentType = AVFileType.m4a.rawValue
                 info.contentLength = length
                 info.isByteRangeAccessSupported = true
+                // AVFoundation pairs its metadata probe with a two-byte data request.
+                // Finish the probe separately so it issues the actual media request.
+                if let probe = request.dataRequest, probe.requestedOffset == 0,
+                   probe.requestedLength == 2, !probe.requestsAllDataToEndOfResource {
+                    requests[key] = nil
+                    request.finishLoading()
+                    continue
+                }
             }
             if let target = request.dataRequest {
                 let offset = target.currentOffset
@@ -164,7 +181,8 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                 offset = range.upperBound + 1
                 continue
             }
-            let size: Int64 = delivered ? min(stream.chunkSize, 2 << 20) : min(stream.chunkSize, 512 << 10)
+            // Keep startup reads small so a seek can get a transfer slot quickly.
+            let size: Int64 = min(stream.chunkSize, offset < (512 << 10) ? 128 << 10 : 512 << 10)
             let end = offset + min(size, length - offset) - 1
             read(offset...end, from: stream)
             offset = end + 1
@@ -177,7 +195,7 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
             + Int(range.upperBound - range.lowerBound + 1)
         trimBlocks(reserving: reserved)
         let videoId = self.videoId
-        let progressive = !delivered && progressiveRange == nil
+        let progressive = progressiveRange == nil && (!delivered || range.lowerBound < (512 << 10))
         if progressive { progressiveRange = range }
         reads[range] = Task.detached(priority: .userInitiated) { [weak self] in
             let result: Result<(YTStream, YouTubeRangeTransfer.Chunk), Error>

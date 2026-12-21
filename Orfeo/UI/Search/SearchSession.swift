@@ -80,14 +80,14 @@ final class SearchSession {
             cache.append(entry)
             displayed[query.source] = entry.snapshot
             if case .youTube(let results, _) = entry.snapshot.results {
-                let missing = YTSearchCategory.allCases.filter { !results.completed.contains($0) && results.errors[$0] == nil }
+                let missing = YTSearchCategory.allCases.filter { results.items(for: $0).isEmpty && !results.completed.contains($0) && results.errors[$0] == nil }
                 await fillCategories(missing, query: query, generation: generation)
             }
             return
         }
 
         do {
-            try await Task.sleep(for: .milliseconds(350))
+            try await Task.sleep(for: .milliseconds(query.source == .youTube ? 180 : 350))
             let results: Results
             switch query.source {
             case .library:
@@ -106,8 +106,9 @@ final class SearchSession {
             }
             guard !Task.isCancelled, generation == self.generation else { return }
             store(Snapshot(query: query, results: results))
-            if query.source == .youTube {
-                await fillCategories(YTSearchCategory.allCases, query: query, generation: generation)
+            if case .youTube(let mixed, _) = results {
+                let missing = YTSearchCategory.allCases.filter { mixed.items(for: $0).isEmpty }
+                await fillCategories(missing, query: query, generation: generation)
             }
         } catch {
             guard !Task.isCancelled, generation == self.generation else { return }
@@ -136,7 +137,11 @@ final class SearchSession {
         guard !categories.isEmpty else { return }
         update(query, generation: generation) { $0.pending.formUnion(categories) }
         defer { update(query, generation: generation) { $0.pending.subtract(categories) } }
-        await withTaskGroup(of: (YTSearchCategory, Result<YTSearchPage, Error>).self) { group in
+        // Show mixed results immediately and avoid fetching five extra pages mid-keystroke.
+        do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+        guard generation == self.generation, !Task.isCancelled else { return }
+        typealias CategoryResponse = (YTSearchCategory, Result<YTSearchPage, Error>)
+        await withTaskGroup(of: CategoryResponse.self) { group in
             for category in categories {
                 group.addTask { (category, await Self.fetch(category, text: query.text)) }
             }

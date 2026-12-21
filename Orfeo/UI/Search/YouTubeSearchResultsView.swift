@@ -7,6 +7,11 @@ struct YouTubeSearchResultsView: View {
     var onSelectResult: (() -> Void)? = nil
     let onCorrection: (String) -> Void
 
+    private struct ScopeRequest: Hashable {
+        let query: SearchSession.Query
+        let category: YTSearchCategory
+    }
+
     var body: some View {
         if let snapshot = session.snapshot(for: .youTube, account: account),
            case .youTube(let results, let notice) = snapshot.results {
@@ -30,6 +35,11 @@ struct YouTubeSearchResultsView: View {
                 }
             }
             .padding(.vertical, 16)
+            .task(id: scope.category.map { ScopeRequest(query: snapshot.query, category: $0) }) {
+                guard let category = scope.category, !results.completed.contains(category),
+                      results.errors[category] == nil else { return }
+                await session.loadCategory(category, query: snapshot.query)
+            }
         }
     }
 

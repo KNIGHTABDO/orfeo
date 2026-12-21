@@ -225,8 +225,15 @@ enum YouTubeParser {
 
     static func mixedSearch(_ root: JSON) -> YTSearchResults {
         var result = YTSearchResults()
+        var cardArtist: YTArtistRef?
+        var cardSongIDs = Set<String>()
         if let card = findAll("musicCardShelfRenderer", in: root["contents"]).first as? JSON {
             result.topResult = searchCard(card)
+            // Artist cards omit the repeated artist byline on their own track rows.
+            if case .artist(let artist)? = result.topResult {
+                cardArtist = YTArtistRef(name: artist.name, browseId: artist.browseId)
+                cardSongIDs = Set(items(in: card["contents"]).map(\.id))
+            }
         }
         let corrections = findAll("didYouMeanRenderer", in: root) + findAll("showingResultsForRenderer", in: root)
         result.correction = corrections.lazy.compactMap {
@@ -235,7 +242,11 @@ enum YouTubeParser {
         }.first
 
         var seen: [YTSearchCategory: Set<String>] = [:]
-        for item in items(in: root["contents"]) {
+        for var item in items(in: root["contents"]) {
+            if let cardArtist, cardSongIDs.contains(item.id), case .song(var song) = item, song.artists.isEmpty {
+                song.artists = [cardArtist]
+                item = .song(song)
+            }
             let category = YTSearchCategory(item: item)
             guard seen[category, default: []].insert(item.id).inserted else { continue }
             if !result.order.contains(category) { result.order.append(category) }

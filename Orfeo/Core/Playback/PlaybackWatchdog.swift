@@ -220,6 +220,9 @@ final class PlaybackWatchdog {
         let starved = stalledNotification || engine.player.timeControlStatus != .playing || !item.item.isPlaybackLikelyToKeepUp
         // A deck can also report .playing with a frozen timebase.
         stalledFor += delta
+        // The server prepares a cold file before answering its first range. Reloading
+        // at 8s or 20s only repeats that request. Keep the overall 45s stall limit.
+        if stalledFor >= 8, stalledFor < 45, item.youtubeLoader?.awaitingServerAudio == true { return }
         if stalledFor >= 45, rung < 4 || retryProbeTime.map({ time >= $0 }) == true {
             rung = 4
             retryProbeTime = nil

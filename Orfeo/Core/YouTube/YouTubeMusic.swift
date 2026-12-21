@@ -63,7 +63,6 @@ actor YouTubeMusic {
     private var visitorTask: Task<String?, Never>?
     private var streams: [String: YTStream] = [:]
     private var rejected: [String: [String: Date]] = [:]
-    private var verifying: [String: Task<Void, Never>] = [:]
     private struct Resolution {
         let id: UUID
         let task: Task<Void, Never>
@@ -84,7 +83,7 @@ actor YouTubeMusic {
     private var headOrder: [String] = []
     private var store: YouTubeConfigStore { .shared }
     private static let lastGoodClientKey = "youtube.lastGoodClient"
-    private static let headBytes: Int64 = 64 << 10
+    private static let headBytes: Int64 = 32 << 10
     private static let maxHeads = 8
 
     private init() {
@@ -306,12 +305,26 @@ actor YouTubeMusic {
         let config = await store.current()
         if config.disabled { throw YouTubeError.disabled(config.message) }
         let client = config.music
-        let visitor = await visitor()
+        // The first search can run while the optional visitor session warms up.
+        let visitor: String?
+        if endpoint == "search", continuation == nil, visitorData == nil {
+            Task { _ = await self.visitor() }
+            visitor = nil
+        } else {
+            visitor = await self.visitor()
+        }
+        try Task.checkCancellation()
         var payload = body
         payload["context"] = client.context(visitorData: visitor)
         do {
             return try await post(endpoint, payload, client: client, visitor: visitor, continuation: continuation)
         } catch YouTubeError.http(let code) where code == 400 || code == 403 {
+            try Task.checkCancellation()
+            if endpoint == "search", visitor == nil, let freshVisitor = await self.visitor() {
+                try Task.checkCancellation()
+                payload["context"] = client.context(visitorData: freshVisitor)
+                return try await post(endpoint, payload, client: client, visitor: freshVisitor, continuation: continuation)
+            }
             // Usually an outdated client version: pick up a fix and try once more.
             guard await store.refreshAfterFailure() else { throw YouTubeError.http(code) }
             let fresh = await store.config.music
@@ -372,7 +385,7 @@ actor YouTubeMusic {
     private static func fetchVisitor(session: URLSession) async -> String? {
         for page in ["https://www.youtube.com/sw.js_data", "https://www.youtube.com/embed/jNQXAC9IVRw"] {
             guard let url = URL(string: page) else { continue }
-            var request = URLRequest(url: url, timeoutInterval: 15)
+            var request = URLRequest(url: url, timeoutInterval: 2)
             request.setValue(YouTubeConfig.webUserAgent, forHTTPHeaderField: "User-Agent")
             request.setValue("PREF=hl=en&tz=UTC; SOCS=CAI", forHTTPHeaderField: "Cookie")
             do {
@@ -397,7 +410,7 @@ actor YouTubeMusic {
 
     // MARK: Streams
 
-    /// The first direct AAC candidate can start loading while its small verification range is in flight.
+    /// Only publish direct URLs after the origin has served the first audio range.
     func stream(videoId: String) async throws -> YTStream {
         try Task.checkCancellation()
         if let cached = streams[videoId] {
@@ -446,8 +459,6 @@ actor YouTubeMusic {
         if case .success(let stream) = result, stream.client != "server" {
             trimStreams()
             streams[videoId] = stream
-            verifying[videoId]?.cancel()
-            verifying[videoId] = Task { await verify(stream, videoId: videoId) }
         }
         for continuation in resolution.waiters.values { continuation.resume(with: result) }
     }
@@ -466,7 +477,6 @@ actor YouTubeMusic {
 
     func invalidate(videoId: String) {
         streams[videoId] = nil
-        verifying.removeValue(forKey: videoId)?.cancel()
         heads[videoId] = nil
         headOrder.removeAll { $0 == videoId }
     }
@@ -495,32 +505,15 @@ actor YouTubeMusic {
         return try await stream(videoId: videoId)
     }
 
-    private func verify(_ stream: YTStream, videoId: String) async {
-        do {
-            let head = try await YouTubeRangeTransfer.shared.fetch(stream, range: 0...(Self.headBytes - 1), strict: true)
-            guard !Task.isCancelled, streams[videoId]?.url == stream.url,
-                  stream.contentLength == nil || stream.contentLength == head.total else { return }
-            lastGoodClient = stream.client
-            storeHead(YTHead(url: stream.url, data: head.data, entityTag: head.entityTag, total: head.total),
-                      videoId: videoId)
-        } catch let YouTubeError.http(status) where status == 403 {
-            if !Task.isCancelled { reject(videoId: videoId, stream: stream) }
-        } catch {
-            if !Task.isCancelled {
-                Log.playback.info("YouTube \(videoId): range verification failed: \(error.localizedDescription)")
-            }
-        }
-        if streams[videoId]?.url == stream.url { verifying[videoId] = nil }
-    }
-
     private func resolveStream(_ videoId: String) async throws -> YTStream {
         let config = await store.current()
         if config.disabled { throw YouTubeError.disabled(config.message) }
-        if visitorData == nil || Date().timeIntervalSince(visitorFetched) >= 6 * 3600 {
-            Task { _ = await visitor() }
-        }
+        // A cold player request can get LOGIN_REQUIRED before session warm-up completes.
+        // Pass the joined task's result directly, even if its owner hasn't cached it yet.
+        let sessionVisitor = await visitor()
+        try Task.checkCancellation()
         var reasons: [String] = []
-        if let stream = await tryClients(videoId, config: config, reasons: &reasons) { return stream }
+        if let stream = await tryClients(videoId, config: config, visitor: sessionVisitor, reasons: &reasons) { return stream }
         try Task.checkCancellation()
         if let stream = await serverStream(videoId: videoId) {
             Task { _ = await store.refreshAfterFailure() }
@@ -529,9 +522,9 @@ actor YouTubeMusic {
         }
         let refreshed = await store.refreshAfterFailure()
         if reasons.contains(where: { $0.contains("LOGIN_REQUIRED") }) {
-            _ = await visitor(forceNew: true)
-            if let stream = await tryClients(videoId, config: await store.config, reasons: &reasons) { return stream }
-        } else if refreshed, let stream = await tryClients(videoId, config: await store.config, reasons: &reasons) {
+            let freshVisitor = await visitor(forceNew: true)
+            if let stream = await tryClients(videoId, config: await store.config, visitor: freshVisitor, reasons: &reasons) { return stream }
+        } else if refreshed, let stream = await tryClients(videoId, config: await store.config, visitor: sessionVisitor, reasons: &reasons) {
             return stream
         }
         throw YouTubeError.unavailable(reasons.last ?? "YouTube Music has no playable audio for this song.")
@@ -543,12 +536,17 @@ actor YouTubeMusic {
                         expires: .distantFuture, chunkSize: 2 << 20)
     }
 
+    private struct VerifiedStream: Sendable {
+        let stream: YTStream
+        let head: YTHead
+    }
+
     private enum Candidate: Sendable {
-        case stream(YTStream)
+        case stream(VerifiedStream)
         case failed(String)
     }
 
-    private func tryClients(_ videoId: String, config: YouTubeConfig, reasons: inout [String]) async -> YTStream? {
+    private func tryClients(_ videoId: String, config: YouTubeConfig, visitor: String?, reasons: inout [String]) async -> YTStream? {
         var order = config.playerOrder
         if let lastGoodClient, let index = order.firstIndex(of: lastGoodClient) {
             order.remove(at: index)
@@ -559,12 +557,11 @@ actor YouTubeMusic {
             guard (rejected[videoId]?[key] ?? .distantPast) <= now, let profile = config.client(key) else { return nil }
             return (key, profile)
         }
-        let visitor = visitorData
         let preferred = lastGoodClient
         for start in stride(from: 0, to: clients.count, by: 3) {
             if Task.isCancelled { return nil }
             let batch = clients[start ..< min(start + 3, clients.count)]
-            let winner = await withTaskGroup(of: Candidate.self) { group -> (YTStream?, [String]) in
+            let winner = await withTaskGroup(of: Candidate.self) { group -> (VerifiedStream?, [String]) in
                 for (key, profile) in batch {
                     group.addTask {
                         do {
@@ -590,15 +587,26 @@ actor YouTubeMusic {
                 return (nil, failures)
             }
             reasons.append(contentsOf: winner.1)
-            if let stream = winner.0 { return stream }
+            if let winner = winner.0, !Task.isCancelled {
+                lastGoodClient = winner.stream.client
+                storeHead(winner.head, videoId: videoId)
+                return winner.stream
+            }
         }
         return nil
     }
 
     private func timedPlayer(_ videoId: String, key: String, client: YouTubeClientProfile,
-                             visitor: String?) async throws -> YTStream {
-        try await withThrowingTaskGroup(of: YTStream.self) { group in
-            group.addTask { try await self.player(videoId, key: key, client: client, visitor: visitor) }
+                             visitor: String?) async throws -> VerifiedStream {
+        try await withThrowingTaskGroup(of: VerifiedStream.self) { group in
+            group.addTask {
+                var stream = try await self.player(videoId, key: key, client: client, visitor: visitor)
+                try Task.checkCancellation()
+                let chunk = try await YouTubeRangeTransfer.shared.fetch(stream, range: 0...(Self.headBytes - 1))
+                stream.contentLength = chunk.total
+                let head = YTHead(url: stream.url, data: chunk.data, entityTag: chunk.entityTag, total: chunk.total)
+                return VerifiedStream(stream: stream, head: head)
+            }
             group.addTask {
                 try await Task.sleep(for: .seconds(6))
                 throw URLError(.timedOut)

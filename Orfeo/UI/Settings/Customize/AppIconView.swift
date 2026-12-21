@@ -31,7 +31,7 @@ struct AppIconView: View {
             }
             .padding(.vertical, 16)
         }
-        .background(Theme.groupedBackground.ignoresSafeArea())
+        .livingBackground(.settings, fallback: Theme.groupedBackground)
         .navigationTitle("App Icon")
         .navigationBarTitleDisplayMode(.inline)
         .observing(replay)

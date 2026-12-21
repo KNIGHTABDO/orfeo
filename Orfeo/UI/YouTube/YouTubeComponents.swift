@@ -62,7 +62,6 @@ struct YTLoader<Value: Sendable, Content: View>: View {
                 ScrollView { SkeletonRowList(count: 8).padding(.top, 16) }
             }
         }
-        .background(Theme.background.ignoresSafeArea())
         .task(id: id) {
             if value == nil { await fetch() }
         }

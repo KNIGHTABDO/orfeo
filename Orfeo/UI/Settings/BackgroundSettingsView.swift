@@ -39,10 +39,11 @@ struct BackgroundSettingsView: View {
                 } header: {
                     Text("Show On")
                 } footer: {
-                    Text("Albums use their own cover. Home and Search follow the song that is playing.")
+                    Text("Library album pages use their own cover. Other pages follow the current song, even while paused.")
                 }
             }
         }
+        .livingFormBackground()
         .navigationTitle("Background")
         .navigationBarTitleDisplayMode(.inline)
         .animation(.easeInOut(duration: 0.25), value: settings.enabled)

@@ -44,7 +44,7 @@ struct GenreDetailView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.library)
         .navigationTitle(genre)
         .navigationBarTitleDisplayMode(.large)
         .scrollEdgeEffectStyle(.soft, for: .top)

@@ -40,6 +40,7 @@ struct AutoMixPreviewSheet: View {
             }
             .scrollEdgeEffectStyle(.soft, for: .top)
             .safeAreaInset(edge: .bottom) { bottomBar }
+            .livingBackground(.player)
             .navigationTitle("AutoMix")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

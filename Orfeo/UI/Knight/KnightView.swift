@@ -36,7 +36,7 @@ struct KnightView: View {
                 conversationsList
             }
         }
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.knight)
         .navigationTitle("Knight")
         .environment(\.editMode, $editMode)
         .toolbar {
@@ -239,6 +239,7 @@ struct KnightView: View {
                     }
                     .padding(.vertical, 4)
                 }
+                .listRowBackground(Color.clear)
                 .tag(conv.id)
                 .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                     Button(role: .destructive) {

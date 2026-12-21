@@ -70,6 +70,7 @@ struct SmartPlaylistSheet: View {
                         .listRowBackground(Color.clear)
                 }
             }
+            .livingFormBackground(.library)
             .navigationTitle("New Smart Playlist")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -92,6 +92,7 @@ struct IdentifiedSongsView: View {
                             .buttonStyle(.borderless)
                             .accessibilityLabel("Actions for \(track.title)")
                         }
+                        .listRowBackground(Color.clear)
                         .contextMenu { historyActions(track) }
                         .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                             Button(role: .destructive) {
@@ -106,7 +107,7 @@ struct IdentifiedSongsView: View {
                 .scrollContentBackground(.hidden)
             }
         }
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.library)
         .navigationTitle("Identified Songs")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {

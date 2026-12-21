@@ -133,8 +133,7 @@ struct StorageView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.groupedBackground.ignoresSafeArea())
+        .livingFormBackground()
         .navigationTitle("Storage")
         .sheet(isPresented: $showingTransfers) { TransfersSheet() }
         .onChange(of: downloads.completedCount) {

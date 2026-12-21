@@ -60,6 +60,7 @@ struct CustomizeView: View {
             ScheduleSection()
         }
         .listStyle(.insetGrouped)
+        .livingFormBackground()
         .navigationTitle("Customize")
         .safeAreaInset(edge: .top, spacing: 0) {
             LookPreviewCard()

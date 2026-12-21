@@ -67,6 +67,7 @@ struct SongInfoView: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .livingFormBackground(.library)
             .navigationTitle("Song Info")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

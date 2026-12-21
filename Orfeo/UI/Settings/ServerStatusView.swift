@@ -136,8 +136,7 @@ struct ServerStatusView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.groupedBackground.ignoresSafeArea())
+        .livingFormBackground()
         .navigationTitle("Server Status")
         .refreshable {
             await reloadAll()

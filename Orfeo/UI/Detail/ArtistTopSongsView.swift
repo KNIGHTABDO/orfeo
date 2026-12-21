@@ -6,6 +6,7 @@ struct ArtistTopSongsView: View {
 
     var body: some View {
         SongCollectionList(songs: songs)
+            .livingBackground(.library)
             .navigationTitle(artistName)
             .navigationBarTitleDisplayMode(.large)
     }
@@ -83,7 +84,6 @@ struct SongCollectionList: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(Theme.background.ignoresSafeArea())
         .scrollEdgeEffectStyle(.soft, for: .top)
         .songSelection(selection, songs: songs)
     }

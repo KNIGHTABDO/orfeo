@@ -49,7 +49,7 @@ final class LivingBackgroundSettings {
     }
 
     enum Screen: String, CaseIterable, Identifiable, Sendable {
-        case player, queue, album, home, search
+        case player, queue, album, home, library, youTube, knight, search, settings
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -57,6 +57,10 @@ final class LivingBackgroundSettings {
             case .queue: "Queue & Lyrics"
             case .album: "Albums"
             case .home: "Home"
+            case .library: "Library"
+            case .youTube: "YouTube Music"
+            case .knight: "Knight"
+            case .settings: "Settings"
             case .search: "Search"
             }
         }
@@ -66,6 +70,10 @@ final class LivingBackgroundSettings {
             case .queue: "list.bullet"
             case .album: "square.stack"
             case .home: "house"
+            case .library: "music.note.list"
+            case .youTube: "play.rectangle"
+            case .knight: "sparkles"
+            case .settings: "gearshape"
             case .search: "magnifyingglass"
             }
         }
@@ -84,26 +92,35 @@ final class LivingBackgroundSettings {
         if on { screens.insert(screen) } else { screens.remove(screen) }
     }
 
-    @ObservationIgnored private let defaults = UserDefaults.standard
+    @ObservationIgnored private let defaults: UserDefaults
 
     private enum Keys {
         static let enabled = "livingBackground.enabled"
         static let intensity = "livingBackground.intensity"
         static let speed = "livingBackground.speed"
         static let screens = "livingBackground.screens"
+        static let expandedScreens = "livingBackground.expandedScreens"
         static let followsLight = "livingBackground.followsLight"
     }
 
-    private init() {
-        let d = UserDefaults.standard
+    init(defaults d: UserDefaults = .standard) {
+        defaults = d
         enabled = d.object(forKey: Keys.enabled) as? Bool ?? true
         intensity = Intensity(rawValue: d.string(forKey: Keys.intensity) ?? "") ?? .normal
         speed = Speed(rawValue: d.string(forKey: Keys.speed) ?? "") ?? .normal
         if let saved = d.stringArray(forKey: Keys.screens) {
-            screens = Set(saved.compactMap(Screen.init(rawValue:)))
+            var restored = Set(saved.compactMap(Screen.init(rawValue:)))
+            // Earlier versions only offered Home and Search for general browsing.
+            // Match Home once, then respect independent choices on later launches.
+            if !d.bool(forKey: Keys.expandedScreens), restored.contains(.home) {
+                restored.formUnion([.library, .youTube, .knight, .settings])
+                d.set(restored.map(\.rawValue).sorted(), forKey: Keys.screens)
+            }
+            screens = restored
         } else {
             screens = Set(Screen.allCases)
         }
+        d.set(true, forKey: Keys.expandedScreens)
         followsLightAppearance = d.object(forKey: Keys.followsLight) as? Bool ?? true
     }
 }

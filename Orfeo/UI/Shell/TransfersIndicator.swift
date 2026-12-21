@@ -202,6 +202,7 @@ struct TransfersSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .livingFormBackground(.library)
             .navigationTitle("Transfers")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

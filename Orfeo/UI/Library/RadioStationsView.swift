@@ -72,7 +72,7 @@ struct RadioStationsView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.library)
         .navigationTitle("Radio Stations")
         .refreshable { await app.pullToRefresh() }
         .observing(query)

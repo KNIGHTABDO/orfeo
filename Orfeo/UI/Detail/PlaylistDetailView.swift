@@ -51,7 +51,7 @@ struct PlaylistDetailView: View {
                 )
             }
         }
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.library)
         .toolbar(.visible, for: .navigationBar)
         .toolbarBackground(.hidden, for: .navigationBar)
         .scrollEdgeEffectStyle(.soft, for: .top)
@@ -129,7 +129,6 @@ struct PlaylistDetailView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(Theme.background.ignoresSafeArea())
         .environment(\.editMode, $editMode)
         .libraryDropDestination { dropped in
             ui.playlistPicker = PlaylistPickerRequest(songs: dropped, targetPlaylist: playlist)

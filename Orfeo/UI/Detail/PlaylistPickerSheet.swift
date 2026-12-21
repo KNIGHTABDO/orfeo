@@ -108,6 +108,7 @@ struct PlaylistPickerSheet: View {
                     }
                 }
             }
+            .livingFormBackground(.library)
             .navigationTitle(request.songs.count == 1 ? "Add to Playlist" : "Add \(request.songs.count) Songs")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

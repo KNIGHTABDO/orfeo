@@ -29,6 +29,7 @@ struct LivingBackground: View {
     @State private var to: CoverPalette?
     @State private var fadeStart = Date.distantPast
     @State private var fading = false
+    @State private var visible = false
 
     private static let fade: Double = 1.6
     /// CI screenshots (`-KMDemo YES -KMAnimateBackground YES`): keep moving even if the simulator can't play audio.
@@ -47,7 +48,7 @@ struct LivingBackground: View {
 
         GeometryReader { geo in
             let aspect = Float(geo.size.width / max(1, geo.size.height))
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: isFrozen && !fading)) { timeline in
+            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !visible || (isFrozen && !fading))) { timeline in
                 let now = timeline.date
                 let k = fromColors == nil ? 1 : LivingField.ease(Float(min(1, now.timeIntervalSince(fadeStart) / Self.fade)))
                 let colors = fromColors.map { LivingField.mix($0, toColors, k) } ?? toColors
@@ -63,6 +64,8 @@ struct LivingBackground: View {
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
+        .onAppear { visible = true }
+        .onDisappear { visible = false }
         .task(id: paletteKey) { await loadPalette() }
         #if DEBUG
         .onAppear { CPUSampler.start() }

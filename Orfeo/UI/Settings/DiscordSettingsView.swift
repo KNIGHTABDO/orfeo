@@ -192,8 +192,7 @@ struct DiscordSettingsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.groupedBackground.ignoresSafeArea())
+        .livingFormBackground()
         .navigationTitle("Discord Presence")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

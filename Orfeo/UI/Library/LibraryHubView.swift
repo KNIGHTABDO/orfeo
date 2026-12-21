@@ -92,7 +92,7 @@ struct LibraryHubView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.library)
         .navigationTitle("Library")
         .environment(\.editMode, $editMode)
         .toolbar {

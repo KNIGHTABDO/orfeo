@@ -73,7 +73,7 @@ struct YTDiscoverView: View {
             .padding(.vertical, 14)
         }
         .scrollContentBackground(.hidden)
-        .background(Theme.background.ignoresSafeArea())
+        .livingBackground(.youTube)
         .navigationTitle("Discover")
         .navigationBarTitleDisplayMode(.large)
         .toolbar {

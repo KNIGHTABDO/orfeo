@@ -65,8 +65,7 @@ struct AddressesView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.groupedBackground.ignoresSafeArea())
+        .livingFormBackground()
         .navigationTitle("Manage Addresses")
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {

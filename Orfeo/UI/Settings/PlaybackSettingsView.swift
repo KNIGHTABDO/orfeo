@@ -108,8 +108,7 @@ struct PlaybackSettingsView: View {
             }
         }
         .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(Theme.groupedBackground.ignoresSafeArea())
+        .livingFormBackground()
         .navigationTitle("Playback")
         .sheet(isPresented: $isShowingAutoMix) { AutoMixPreviewSheet() }
         .onChange(of: settings.replayGainMode) {

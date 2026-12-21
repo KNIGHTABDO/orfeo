@@ -1,7 +1,9 @@
 """Run the production loader and URLSession range transfer against loopback fixtures.
-Only AVFoundation requests, logging and the stream resolver are mocked.
+Only AVFoundation requests, logging and the player response are mocked.
+Requires Swift and ffmpeg. Media is generated locally, including for the example video ID.
 """
 from pathlib import Path
+import base64
 import hashlib
 import http.server
 import json
@@ -17,16 +19,23 @@ methods = loader.replace("import AVFoundation", "")
 transfer = (root / "Orfeo/Core/YouTube/YouTubeRangeTransfer.swift").read_text()
 expected = b"0123456789abcdef"
 requests = []
+with tempfile.TemporaryDirectory() as folder:
+    audio = Path(folder) / "test.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=6",
+                    "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(audio)], check=True)
+    tone = audio.read_bytes()
+    assert len(tone) > 32768
 
 
 class Fixture(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         raw = self.headers.get("Range", "")
         start, end = map(int, raw.removeprefix("bytes=").split("-"))
-        end = min(end, len(expected) - 1)
         path = self.path.split("?", 1)[0]
+        data = tone if path == "/audio" else expected
+        end = min(end, len(data) - 1)
         requests.append({"fixture": path, "range": raw})
-        if path in ("/unknown-missing", "/expired", "/persistent", "/persistent-next"):
+        if path in ("/audio/missing", "/unknown-missing", "/expired", "/persistent", "/persistent-next"):
             body, status = b"", 404
         elif path in ("/short200", "/complete200", "/unknown-ignored-range"):
             body = expected[:4] if path == "/short200" else expected
@@ -36,11 +45,11 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         elif path == "/renew-same":
             body, status = b"", 403
         elif path == "/renew-changed-next" or path == "/renew-same-next":
-            body, status = expected[start:end + 1], 206
+            body, status = data[start:end + 1], 206
         elif path == "/short206":
             body, status = expected[start:start + 2], 206
         else:
-            body, status = expected[start:end + 1], 206
+            body, status = data[start:end + 1], 206
         self.send_response(status)
         if status == 206:
             if path == "/wrong-range":
@@ -48,7 +57,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
             elif path == "/wrong-total":
                 content_range = f"bytes {start}-{end}/32"
             else:
-                content_range = f"bytes {start}-{end}/16"
+                content_range = f"bytes {start}-{end}/{len(data)}"
             self.send_header("Content-Range", content_range)
             if path == "/etag-change":
                 self.send_header("ETag", '"v1"' if start == 0 else '"v2"')
@@ -73,6 +82,7 @@ threading.Thread(target=server.serve_forever, daemon=True).start()
 stubs = r'''
 import Foundation
 import FoundationNetworking
+let fixtureID = ProcessInfo.processInfo.environment["FIXTURE_VIDEO_ID"] ?? "AaBbCcDdE_0"
 protocol AVAssetResourceLoaderDelegate {}
 final class AVAssetResourceLoader {}
 actor YouTubeConfigStore {
@@ -100,8 +110,24 @@ final class AVAssetResourceLoadingRequest {
 }
 actor YouTubeMusic {
  static let shared=YouTubeMusic()
+ var verifiedHead: YTHead?
  func stream(videoId:String) async throws -> YTStream {
   let url = URL(string:CommandLine.arguments[1])!
+  precondition(videoId == fixtureID)
+  if url.path == "/audio" {
+   let good = YTStream(url:url,userAgent:nil,contentLength:nil,client:"fixture",
+                       expires:.distantFuture,chunkSize:32768,itag:139)
+   var missing = good
+   missing.url = url.appendingPathComponent("missing")
+   missing.itag = 140
+   let chosen = try await VerifiedStream.firstPlayable([missing, missing, good], avoiding:nil)
+   precondition(chosen.stream.itag == 139)
+   missing.url = url.appendingPathComponent("avoid")
+   let retry = try await VerifiedStream.firstPlayable([missing, good], avoiding:140)
+   precondition(retry.stream.itag == 139)
+   verifiedHead = chosen.head
+   return chosen.stream
+  }
   let unknown = url.path.hasPrefix("/unknown-")
   return YTStream(url:url,userAgent:nil,contentLength:unknown ? nil : 16,
                   client:unknown ? "server" : "fixture",expires:.distantFuture,chunkSize:4,itag:140)
@@ -114,7 +140,7 @@ actor YouTubeMusic {
   return new
  }
  func serverStream(videoId:String) -> YTStream? { nil }
- func head(videoId:String,url:URL) -> YTHead? { nil }
+ func head(videoId:String,url:URL) -> YTHead? { verifiedHead }
  func invalidate(videoId:String,matchingURL:URL){}
  func reject(videoId:String,stream:YTStream){}
 }
@@ -127,8 +153,8 @@ main = r'''
     let chunk = YouTubeRangeTransfer.Chunk(data:Data(bytes.utf8),total:100,entityTag:nil)
     precondition(((try? YTHead.verified(url:url,chunk:chunk)) != nil) == valid)
   }
-  let loader = YouTubeResourceLoader(videoId:"AaBbCcDdE_0",serverOnly:false)
-  precondition(YouTubeResourceLoader.videoId(in:YouTubeResourceLoader.url(videoId:"AaBbCcDdE_0")!) == "AaBbCcDdE_0")
+  let loader = YouTubeResourceLoader(videoId:fixtureID,serverOnly:false)
+  precondition(YouTubeResourceLoader.videoId(in:YouTubeResourceLoader.url(videoId:fixtureID)!) == fixtureID)
   let av = AVAssetResourceLoader()
   let r = AVAssetResourceLoadingRequest()
   loader.queue.sync {
@@ -159,7 +185,7 @@ try:
             "source_sha256": hashlib.sha256(loader.encode()).hexdigest(),
             "cases": [],
         }
-        for case in ("expired", "persistent", "unknown-missing", "correct", "wrong-range", "wrong-total", "short206", "short200", "complete200",
+        for case in ("audio", "expired", "persistent", "unknown-missing", "correct", "wrong-range", "wrong-total", "short206", "short200", "complete200",
                      "unknown-correct", "unknown-ignored-range", "zero-length-all", "etag-change", "renew-same", "renew-changed"):
             before = len(requests)
             case_path = "correct" if case == "zero-length-all" else case
@@ -172,6 +198,7 @@ try:
             output["cases"].append({"fixture": case, "result": result, "requests": requests[before:]})
         outcomes = {item["fixture"]: item["result"]["outcome"] for item in output["cases"]}
         assert outcomes == {
+            "audio": "success",
             "expired": "success",
             "persistent": "failure:YouTube Music answered with HTTP 404.",
             "unknown-missing": "failure:YouTube Music answered with HTTP 404.",
@@ -205,7 +232,15 @@ try:
         # even though it has a shorter validity period than the revoked one.
         assert not any(r["fixture"] == "/expired" and r["range"] == "bytes=12-15" for r in requests)
         assert len([r for r in requests if r["fixture"] == "/unknown-missing"]) == 1
-        print(f"{len(outcomes)} loader fixtures passed")
+        recovered = base64.b64decode(by_fixture["audio"]["bytesBase64"])
+        assert recovered == tone
+        assert any(r["fixture"] == "/audio/missing" for r in requests)
+        assert not any(r["fixture"] == "/audio/avoid" for r in requests)
+        assert any(r["fixture"] == "/audio" and r["range"].startswith("bytes=32768-") for r in requests)
+        pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-f", "s16le", "-ac", "1",
+                              "-ar", "44100", "pipe:1"], input=recovered, stdout=subprocess.PIPE, check=True).stdout
+        assert len(pcm) >= 6 * 44100 * 2 and any(pcm[:44100])
+        print(f"{len(outcomes)} loader fixtures passed, including 404 to six seconds of decoded AAC")
 finally:
     server.shutdown()
     server.server_close()

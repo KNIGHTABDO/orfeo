@@ -19,7 +19,11 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
     private var failedReadAhead = Set<Int64>()
     private var reads: [ClosedRange<Int64>: Task<Void, Never>] = [:]
     private var blocks: [Block] = []
-    private var stream: YTStream?
+    private var stream: YTStream? {
+        didSet { timingLock.withLock { activeStream = stream } }
+    }
+    private var activeStream: YTStream?
+    var playbackStream: YTStream? { timingLock.withLock { activeStream } }
     private var length: Int64 = 0
     private var entityTag: String?
     private var delivered = false

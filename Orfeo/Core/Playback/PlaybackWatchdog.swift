@@ -263,7 +263,7 @@ final class PlaybackWatchdog {
 
     private func recoverFailure(_ failure: Failure, item: PreparedItem, engine: PlayerEngine) {
         let limit = item.youtubeLoader == nil ? backoff.count : youtubeRetryLimit
-        if failure.kind == .decode || attempts >= limit {
+        if (failure.kind == .decode && item.youtubeLoader == nil) || attempts >= limit {
             engine.finishFailedItem(item, position: failure.position, message: failure.message,
                                     permanent: failure.kind == .decode)
             return
@@ -288,7 +288,9 @@ final class PlaybackWatchdog {
             }
             if delay > 0 || item.youtubeLoader != nil { self.attempts += 1 }
             if let id = entry.song.youTubeVideoId {
-                await YouTubeMusic.shared.invalidate(videoId: id)
+                if let failed = item.youtubeLoader?.playbackStream {
+                    await YouTubeMusic.shared.prepareRetry(videoId: id, failed: failed)
+                }
             } else if item.resolved.kind == .streaming, !engine.services.isInternetOffline {
                 let addressChanged = engine.sourceUsesOldAddress(item)
                 if engine.services.isOffline || addressChanged || (refreshAddress && self.attempts == 1)

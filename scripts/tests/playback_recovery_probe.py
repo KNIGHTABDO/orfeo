@@ -32,7 +32,7 @@ enum AVError {
 }
 actor YouTubeMusic {
     static let shared = YouTubeMusic()
-    func invalidate(videoId: String) {}
+    func prepareRetry(videoId: String, failed: String) {}
 }
 final class Deck {
     enum Status { case playing, paused }
@@ -43,6 +43,7 @@ final class Deck {
     func endOfSongReached() {}
     var isPlaybackLikelyToKeepUp = false
     var timeControlStatus = Status.playing
+    var playbackStream: String?
     var resolvingSource = false, awaitingServerAudio = false
     var finished = true
     enum Phase { case scheduled, mixing }

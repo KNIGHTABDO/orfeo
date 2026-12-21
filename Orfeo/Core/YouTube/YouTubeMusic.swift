@@ -58,6 +58,36 @@ struct YTHead: Sendable {
     }
 }
 
+/// Try alternate AAC encodings advertised for the same playable upload. A failed
+/// preferred URL must not discard the other formats in the player response.
+struct VerifiedStream: Sendable {
+    let stream: YTStream
+    let head: YTHead
+
+    static func firstPlayable(_ streams: [YTStream], avoiding failedTag: Int?) async throws -> VerifiedStream {
+        var seen = Set<URL>()
+        var choices = streams.filter { seen.insert($0.url).inserted }
+        if let failedTag {
+            choices = choices.filter { $0.itag != failedTag } + choices.filter { $0.itag == failedTag }
+        }
+        var lastError: Error = YouTubeError.invalidResponse
+        for var stream in choices.prefix(3) {
+            try Task.checkCancellation()
+            do {
+                let chunk = try await YouTubeRangeTransfer.shared.fetch(stream, range: 0...32767, strict: true)
+                let head = try YTHead.verified(url: stream.url, chunk: chunk)
+                stream.contentLength = head.total
+                return VerifiedStream(stream: stream, head: head)
+            } catch {
+                try Task.checkCancellation()
+                if case .http(let status)? = error as? YouTubeError, status == 401 || status == 403 { throw error }
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+}
+
 /// YouTube Music over InnerTube: catalog (WEB_REMIX) and audio streams (player clients from `YouTubeConfig`).
 /// A visitor session (cookies + visitorData, like a fresh browser) keeps the player API from asking to sign in.
 actor YouTubeMusic {
@@ -91,7 +121,7 @@ actor YouTubeMusic {
     private var headOrder: [String] = []
     private var store: YouTubeConfigStore { .shared }
     private static let lastGoodClientKey = "youtube.lastGoodClient"
-    private static let headBytes: Int64 = 32 << 10
+    private var failedFormats: [String: (tag: Int, until: Date)] = [:]
     private static let maxHeads = 8
 
     private init() {
@@ -473,6 +503,7 @@ actor YouTubeMusic {
 
     private func trimStreams() {
         let now = Date()
+        failedFormats = failedFormats.filter { $0.value.until > now }
         let live = streams.filter { $0.value.expires > now }
         let removed = Set(streams.keys).subtracting(
             live.sorted { $0.value.expires > $1.value.expires }.prefix(199).map(\.key))
@@ -492,6 +523,15 @@ actor YouTubeMusic {
     func invalidate(videoId: String, matchingURL: URL) {
         guard streams[videoId]?.url == matchingURL else { return }
         invalidate(videoId: videoId)
+    }
+
+    func prepareRetry(videoId: String, failed: YTStream) {
+        // A parallel range renewal may already have verified a replacement.
+        if let current = streams[videoId], current.url != failed.url { return }
+        if let tag = failed.itag {
+            failedFormats[videoId] = (tag, Date().addingTimeInterval(60))
+        }
+        invalidate(videoId: videoId, matchingURL: failed.url)
     }
 
     func reject(videoId: String, stream: YTStream) {
@@ -542,11 +582,6 @@ actor YouTubeMusic {
         guard let url = await store.server("yt/audio/\(videoId)") else { return nil }
         return YTStream(url: url, userAgent: nil, contentLength: nil, client: "server",
                         expires: .distantFuture, chunkSize: 2 << 20)
-    }
-
-    private struct VerifiedStream: Sendable {
-        let stream: YTStream
-        let head: YTHead
     }
 
     private enum Candidate: Sendable {
@@ -606,14 +641,12 @@ actor YouTubeMusic {
 
     private func timedPlayer(_ videoId: String, key: String, client: YouTubeClientProfile,
                              visitor: String?) async throws -> VerifiedStream {
-        try await withThrowingTaskGroup(of: VerifiedStream.self) { group in
+        let recent = failedFormats[videoId]
+        let avoid = (recent?.until ?? .distantPast) > Date() ? recent?.tag : nil
+        return try await withThrowingTaskGroup(of: VerifiedStream.self) { group in
             group.addTask {
-                var stream = try await self.player(videoId, key: key, client: client, visitor: visitor)
-                try Task.checkCancellation()
-                let chunk = try await YouTubeRangeTransfer.shared.fetch(stream, range: 0...(Self.headBytes - 1), strict: true)
-                let head = try YTHead.verified(url: stream.url, chunk: chunk)
-                stream.contentLength = head.total
-                return VerifiedStream(stream: stream, head: head)
+                let streams = try await self.player(videoId, key: key, client: client, visitor: visitor)
+                return try await VerifiedStream.firstPlayable(streams, avoiding: avoid)
             }
             group.addTask {
                 try await Task.sleep(for: .seconds(6))
@@ -625,7 +658,7 @@ actor YouTubeMusic {
         }
     }
 
-    private func player(_ videoId: String, key: String, client: YouTubeClientProfile, visitor: String?) async throws -> YTStream {
+    private func player(_ videoId: String, key: String, client: YouTubeClientProfile, visitor: String?) async throws -> [YTStream] {
         var payload: JSON = ["videoId": videoId, "contentCheckOk": true, "racyCheckOk": true]
         payload["context"] = client.context(visitorData: visitor)
         let root = try await post("player", payload, client: client, visitor: visitor, timeout: 6)
@@ -634,15 +667,29 @@ actor YouTubeMusic {
             let reason = YouTubeParser.dig(root, "playabilityStatus", "reason") as? String ?? status
             throw YouTubeError.unavailable(status == "LOGIN_REQUIRED" ? "\(status): \(reason)" : reason)
         }
-        return try pickStream(root, key: key, client: client)
+        if let returned = YouTubeParser.dig(root, "videoDetails", "videoId") as? String, returned != videoId {
+            throw YouTubeError.invalidResponse
+        }
+        return try audioStreams(root, key: key, client: client)
     }
 
-    private func pickStream(_ root: JSON, key: String, client: YouTubeClientProfile) throws -> YTStream {
+    private func audioStreams(_ root: JSON, key: String, client: YouTubeClientProfile) throws -> [YTStream] {
         let formats = YouTubeParser.dig(root, "streamingData", "adaptiveFormats") as? [JSON] ?? []
         let audio = formats.filter { ($0["mimeType"] as? String)?.hasPrefix("audio/mp4") == true && $0["url"] != nil }
         let ranked = [140, 139].compactMap { itag in audio.first { $0["itag"] as? Int == itag } } + audio
-        guard let format = ranked.first, let string = format["url"] as? String,
-              let url = URL(string: string), url.scheme == "https" else {
+        let small = key == "android_vr" || key == "tv"
+        let streams = ranked.compactMap { format -> YTStream? in
+            guard let string = format["url"] as? String,
+                  let url = URL(string: string), url.scheme == "https", url.host != nil else { return nil }
+            let length = (format["contentLength"] as? String).flatMap { Int64($0) }.flatMap { $0 > 0 ? $0 : nil }
+            let expire = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
+                .first { $0.name == "expire" }?.value.flatMap { TimeInterval($0) }
+            return YTStream(url: url, userAgent: client.userAgent.isEmpty ? nil : client.userAgent,
+                            contentLength: length, client: key,
+                            expires: expire.map { Date(timeIntervalSince1970: $0) } ?? Date().addingTimeInterval(5 * 3600),
+                            chunkSize: small ? 512 << 10 : 2 << 20, itag: format["itag"] as? Int)
+        }
+        guard !streams.isEmpty else {
             let hasOpus = formats.contains {
                 guard let mime = $0["mimeType"] as? String, mime.hasPrefix("audio/webm"), mime.contains("opus"),
                       let value = $0["url"] as? String else { return false }
@@ -650,13 +697,6 @@ actor YouTubeMusic {
             }
             throw YouTubeError.unavailable(hasOpus ? "direct Opus audio requires server conversion" : "no direct AAC audio")
         }
-        let length = (format["contentLength"] as? String).flatMap { Int64($0) }.flatMap { $0 > 0 ? $0 : nil }
-        let expire = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?
-            .first { $0.name == "expire" }?.value.flatMap { TimeInterval($0) }
-        let small = key == "android_vr" || key == "tv"
-        return YTStream(url: url, userAgent: client.userAgent.isEmpty ? nil : client.userAgent,
-                        contentLength: length, client: key,
-                        expires: expire.map { Date(timeIntervalSince1970: $0) } ?? Date().addingTimeInterval(5 * 3600),
-                        chunkSize: small ? 512 << 10 : 2 << 20, itag: format["itag"] as? Int)
+        return streams
     }
 }

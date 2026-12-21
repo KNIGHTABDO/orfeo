@@ -22,6 +22,7 @@ private struct YTPlaylistTracks: View {
     @State private var isLoading = false
     @State private var pageError: String?
     @State private var work: Task<Void, Never>?
+    @State private var pendingQueue: [UUID]?
 
     init(page: YTPlaylistPage) {
         _page = State(initialValue: page)
@@ -75,18 +76,21 @@ private struct YTPlaylistTracks: View {
                 .disabled(isLoading)
             }
         }
-        .onDisappear { work?.cancel() }
+        .onDisappear {
+            if pendingQueue == nil { work?.cancel() }
+        }
         .onChange(of: app.accountActivation) { work?.cancel() }
     }
 
     private func playLoaded(_ songs: [Song], at index: Int) {
         player.play(songs, startAt: index)
         // A second tap can reuse the in-flight page fetch. Only extend its own queue.
-        pendingQueue = (player.order.map(\.id), songs.count)
+        guard page.continuation != nil else { return }
+        // Do not let an Autoplay refill beat the real playlist tail into this queue.
+        player.endStation()
+        pendingQueue = player.order.map(\.id)
         if !isLoading { loadPages(all: true) }
     }
-
-    @State private var pendingQueue: (ids: [UUID], count: Int)?
 
     private func loadPages(all: Bool, action: (([Song]) -> Void)? = nil) {
         guard !isLoading else { return }
@@ -101,8 +105,8 @@ private struct YTPlaylistTracks: View {
         work = Task {
             defer {
                 if !Task.isCancelled, account == app.accountActivation, let pendingQueue,
-                   player.order.map(\.id) == pendingQueue.ids {
-                    player.enqueue(Array(page.songs.dropFirst(pendingQueue.count).map(\.song)))
+                   player.order.map(\.id) == pendingQueue {
+                    player.refillStationIfNeeded()
                 }
                 pendingQueue = nil
                 isLoading = false
@@ -114,6 +118,14 @@ private struct YTPlaylistTracks: View {
                     guard !Task.isCancelled, account == app.accountActivation else { return }
                     seenTokens.insert(token)
                     page.songs += next.songs
+                    if let ids = pendingQueue {
+                        if player.order.map(\.id) == ids {
+                            player.enqueue(next.songs.map(\.song))
+                            pendingQueue = player.order.map(\.id)
+                        } else {
+                            pendingQueue = nil
+                        }
+                    }
                     page.continuation = next.continuation.flatMap { seenTokens.contains($0) ? nil : $0 }
                     if !all && pendingQueue == nil { break }
                 }

@@ -229,7 +229,7 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                     onData = { [weak self] source, offset, chunk in
                         self?.queue.async { [weak self] in
                             guard let self, self.generation == generation else { return }
-                            self.received(source, offset: offset, chunk: chunk)
+                            self.received(source, replacing: stream.url, offset: offset, chunk: chunk)
                         }
                     }
                 } else {
@@ -241,13 +241,13 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
             }
             self?.queue.async { [weak self] in
                 guard let self, self.generation == generation else { return }
-                self.completed(range, result)
+                self.completed(range, result, replacing: stream.url)
             }
         }
     }
 
-    private func received(_ source: YTStream, offset: Int64, chunk: YouTubeRangeTransfer.Chunk) {
-        guard !requests.isEmpty, accepts(source, chunk: chunk) else { return }
+    private func received(_ source: YTStream, replacing url: URL, offset: Int64, chunk: YouTubeRangeTransfer.Chunk) {
+        guard !requests.isEmpty, accepts(source, replacing: url, chunk: chunk) else { return }
         let range = offset...(offset + Int64(chunk.data.count) - 1)
         if !blocks.contains(where: { $0.range.contains(offset) && $0.range.contains(range.upperBound) }) {
             blocks.append(Block(range: range, data: chunk.data))
@@ -256,7 +256,7 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
         drain()
     }
 
-    private func accepts(_ source: YTStream, chunk: YouTubeRangeTransfer.Chunk) -> Bool {
+    private func accepts(_ source: YTStream, replacing url: URL, chunk: YouTubeRangeTransfer.Chunk) -> Bool {
         let changed = (length > 0 && chunk.total != length)
             || (entityTag != nil && chunk.entityTag != entityTag)
             || (delivered && stream.map { !Self.sameRepresentation($0, source) } == true)
@@ -264,7 +264,9 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
             failAll(YouTubeError.representationChanged)
             return false
         }
-        if stream == nil || (stream?.expires ?? .distantPast) <= source.expires { stream = source }
+        // Expiration is not a version. A renewed URL can expire sooner, and a
+        // late success from another read of the old URL must not restore it.
+        if stream?.url == url { stream = source }
         length = chunk.total
         if entityTag == nil { entityTag = chunk.entityTag }
         return true
@@ -275,12 +277,13 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
         while total > (8 << 20), !blocks.isEmpty { total -= blocks.removeFirst().data.count }
     }
 
-    private func completed(_ range: ClosedRange<Int64>, _ result: Result<(YTStream, YouTubeRangeTransfer.Chunk), Error>) {
+    private func completed(_ range: ClosedRange<Int64>, _ result: Result<(YTStream, YouTubeRangeTransfer.Chunk), Error>,
+                           replacing url: URL) {
         reads[range] = nil
         if progressiveRange == range { progressiveRange = nil }
         switch result {
         case .success(let (newStream, chunk)):
-            guard accepts(newStream, chunk: chunk) else { return }
+            guard accepts(newStream, replacing: url, chunk: chunk) else { return }
             blocks.removeAll { range.contains($0.range.lowerBound) && range.contains($0.range.upperBound) }
             blocks.append(Block(range: range.lowerBound...(range.lowerBound + Int64(chunk.data.count) - 1), data: chunk.data))
             trimBlocks(reserving: reads.keys.reduce(0) { $0 + Int($1.upperBound - $1.lowerBound + 1) })

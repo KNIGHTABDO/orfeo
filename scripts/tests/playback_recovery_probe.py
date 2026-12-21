@@ -36,7 +36,11 @@ actor YouTubeMusic {
 }
 final class Deck {
     enum Status { case playing, paused }
-    var currentItem: Deck?
+    var currentItem: Deck?, incoming: Deck?
+    enum ItemStatus { case ready, failed }
+    var status = ItemStatus.ready
+    func currentTime() -> (seconds: Double, valid: Bool) { (0, true) }
+    func endOfSongReached() {}
     var isPlaybackLikelyToKeepUp = false
     var timeControlStatus = Status.playing
     var resolvingSource = false, awaitingServerAudio = false
@@ -61,6 +65,7 @@ final class PreparedItem {
     let item = Deck()
     var youtubeLoader: Deck? { entry.song.isYouTube ? item : nil }
     let isRadio = false
+    var startedOnce = false
     init(_ song: Song) { entry = QueueEntry(song: song) }
 }
 struct TestServices {
@@ -126,7 +131,7 @@ actor ResolverGate {
     func recoverySource(for song: Song, fallback: Bool) -> ResolvedSource? { resolve(song) }
     func retryWaitingPlayback() {}
     func waitForPlayableSource(immediate: Bool) {}
-    func load(index: Int, autoplay: Bool, silent: Bool) { loaded = index }
+    func load(index: Int, autoplay: Bool, silent: Bool = false) { loaded = index }
     func report(_ text: String) { message = text }
     func stopPlayer() { tracked = nil; watchdog.itemChanged() }
     func saveQueueSoon() {}
@@ -135,8 +140,12 @@ actor ResolverGate {
     var userWantsPlaying = true
     var seekTarget: TimeInterval?
     var services = TestServices()
-    var trackedNetworkChangeCount = 0
-    var trackedBaseURL: URL?
+    var endOfSongArmed = false
+    let sleepTimer = Deck()
+    func settleAutoMix(keepIncoming: Bool) {}
+    func cancelMix(reprepare: Bool) {}
+    func finishQueue() { loaded = -1 }
+    func handleFailure(_ item: PreparedItem) { message = "unexpected end" }
     private(set) var activation: (title: String, autoplay: Bool, time: TimeInterval)?
 
     func elapsedNow() -> TimeInterval { 30 }
@@ -190,6 +199,17 @@ RUNNER = r'''
         let engine = PlayerEngine()
         engine.order = [a.entry, b.entry]
         engine.tracked = a
+        engine.selectForPlayback(a.entry)
+        precondition(engine.loadCandidates(start: 0, autoplay: true, scanBackward: false) == [0])
+        precondition(engine.loadCandidates(start: 0, autoplay: false, scanBackward: false) == [0, 1])
+        engine.advanceAfterEnd()
+        precondition(engine.loaded == nil && engine.message == "unexpected end")
+        a.startedOnce = true
+        engine.advanceAfterEnd()
+        precondition(engine.loaded == 1 && engine.selectedYouTubeEntryID == nil)
+        engine.message = nil
+        engine.loaded = nil
+        a.startedOnce = false
         engine.selectForPlayback(a.entry)
         let w = engine.watchdog
         precondition(PlaybackWatchdog.classify(YouTubeError.http(404), httpStatus: nil) == .expiredURL)
@@ -252,6 +272,7 @@ def main():
         "private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }", "var now: TimeInterval = 0")
     methods = engine[engine.index("    func selectForPlayback"):engine.index("    var currentRadio:")]
     methods += source[source.index("    func nextExplicitIndex"):source.index("    // MARK: Loading")]
+    methods += source[source.index("    func advanceAfterEnd"):source.index("    // MARK: Cache feeding")]
     methods += source[source.index("    private func parkYouTubeFailure"):source.rindex("}")]
     with tempfile.TemporaryDirectory(prefix="duet-playback-check-") as folder:
         fixture = Path(folder) / "PlaybackProbe.swift"

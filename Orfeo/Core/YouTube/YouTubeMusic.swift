@@ -48,6 +48,14 @@ struct YTHead: Sendable {
     let data: Data
     let entityTag: String?
     let total: Int64
+
+    static func verified(url: URL, chunk: YouTubeRangeTransfer.Chunk) throws -> YTHead {
+        // A successful HTTP response can still be an error document.
+        guard chunk.data.count >= 12, chunk.data.dropFirst(4).prefix(4).elementsEqual("ftyp".utf8) else {
+            throw YouTubeError.invalidResponse
+        }
+        return YTHead(url: url, data: chunk.data, entityTag: chunk.entityTag, total: chunk.total)
+    }
 }
 
 /// YouTube Music over InnerTube: catalog (WEB_REMIX) and audio streams (player clients from `YouTubeConfig`).
@@ -603,12 +611,8 @@ actor YouTubeMusic {
                 var stream = try await self.player(videoId, key: key, client: client, visitor: visitor)
                 try Task.checkCancellation()
                 let chunk = try await YouTubeRangeTransfer.shared.fetch(stream, range: 0...(Self.headBytes - 1), strict: true)
-                // HTTP success alone can be an error document. Only publish an MP4 candidate.
-                guard chunk.data.count >= 12, chunk.data[4..<8].elementsEqual("ftyp".utf8) else {
-                    throw YouTubeError.invalidResponse
-                }
-                stream.contentLength = chunk.total
-                let head = YTHead(url: stream.url, data: chunk.data, entityTag: chunk.entityTag, total: chunk.total)
+                let head = try YTHead.verified(url: stream.url, chunk: chunk)
+                stream.contentLength = head.total
                 return VerifiedStream(stream: stream, head: head)
             }
             group.addTask {

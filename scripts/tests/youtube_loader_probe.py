@@ -104,12 +104,12 @@ actor YouTubeMusic {
   let url = URL(string:CommandLine.arguments[1])!
   let unknown = url.path.hasPrefix("/unknown-")
   return YTStream(url:url,userAgent:nil,contentLength:unknown ? nil : 16,
-                  client:unknown ? "server" : "fixture",expires:Date(),chunkSize:4,itag:140)
+                  client:unknown ? "server" : "fixture",expires:.distantFuture,chunkSize:4,itag:140)
  }
  func renew(videoId:String,expired:YTStream,status:Int) async throws -> YTStream {
   var new = expired
   new.url = URL(string:expired.url.absoluteString + "-next")!
-  new.expires = .distantFuture
+  new.expires = Date().addingTimeInterval(600)
   if expired.url.path == "/renew-changed" { new.itag = 141 }
   return new
  }
@@ -119,9 +119,14 @@ actor YouTubeMusic {
  func reject(videoId:String,stream:YTStream){}
 }
 '''
-main = '''
+main = r'''
 @main struct Probe {
  static func main() async {
+  let url = URL(string:CommandLine.arguments[1])!
+  for (bytes, valid) in [("0000ftypM4A ",true), ("{ \"error\": 404 }",false), ("0000ftyp",false)] {
+    let chunk = YouTubeRangeTransfer.Chunk(data:Data(bytes.utf8),total:100,entityTag:nil)
+    precondition(((try? YTHead.verified(url:url,chunk:chunk)) != nil) == valid)
+  }
   let loader = YouTubeResourceLoader(videoId:"AaBbCcDdE_0",serverOnly:false)
   precondition(YouTubeResourceLoader.videoId(in:YouTubeResourceLoader.url(videoId:"AaBbCcDdE_0")!) == "AaBbCcDdE_0")
   let av = AVAssetResourceLoader()
@@ -196,6 +201,9 @@ try:
         assert by_fixture["complete200"]["receivedBytes"] == 0
         assert by_fixture["renew-changed"]["receivedBytes"] == 0
         assert by_fixture["expired"]["bytesBase64"] == expected_b64
+        # The first three reads can race. Read four must use the renewed URL,
+        # even though it has a shorter validity period than the revoked one.
+        assert not any(r["fixture"] == "/expired" and r["range"] == "bytes=12-15" for r in requests)
         assert len([r for r in requests if r["fixture"] == "/unknown-missing"]) == 1
         print(f"{len(outcomes)} loader fixtures passed")
 finally:

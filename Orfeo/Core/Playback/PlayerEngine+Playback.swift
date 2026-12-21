@@ -112,6 +112,22 @@ extension PlayerEngine {
         return nextExplicitIndex()
     }
 
+    /// Keep explicit selections, including duplicates, tied to their queue entry.
+    /// Automatic navigation and paused restoration retain normal source scanning.
+    func loadCandidates(start: Int, autoplay: Bool, scanBackward: Bool) -> [Int] {
+        var sequence: [Int]
+        if autoplay, order[start].id == selectedYouTubeEntryID {
+            sequence = [start]
+        } else if scanBackward {
+            sequence = Array((0...start).reversed())
+            if repeatMode == .all, start + 1 < order.count { sequence += Array(((start + 1)..<order.count).reversed()) }
+        } else {
+            sequence = Array(start..<order.count)
+            if repeatMode == .all, start > 0 { sequence += Array(0..<start) }
+        }
+        return sequence
+    }
+
     // MARK: Loading
 
     /// Make `index` (or the nearest playable entry) current. Returns false if nothing was playable.
@@ -177,16 +193,7 @@ extension PlayerEngine {
             }
             return true
         }
-        var sequence: [Int]
-        if autoplay, entry.id == selectedYouTubeEntryID {
-            sequence = [start]
-        } else if scanBackward {
-            sequence = Array((0...start).reversed())
-            if repeatMode == .all, start + 1 < order.count { sequence += Array(((start + 1)..<order.count).reversed()) }
-        } else {
-            sequence = Array(start..<order.count)
-            if repeatMode == .all, start > 0 { sequence += Array(0..<start) }
-        }
+        let sequence = loadCandidates(start: start, autoplay: autoplay, scanBackward: scanBackward)
         for i in sequence {
             let entry = order[i]
             // An explicit request for this very entry is a retry: an earlier (possibly transient) failure must not veto it.
@@ -465,6 +472,13 @@ extension PlayerEngine {
 
     func promoteNext() {
         guard let next = nextPrepared else { return }
+        // AVQueuePlayer may change currentItem before the outgoing failure KVO arrives.
+        if let outgoing = tracked, outgoing.entry.id == selectedYouTubeEntryID,
+           outgoing.item.status == .failed || watchdog.hasFailure {
+            player.pause()
+            if !watchdog.hasFailure { handleFailure(outgoing) }
+            return
+        }
         if playbackAllowed {
             beginStartupTiming(for: next, timing: takeStartupTiming(), at: 0)
             next.startupTiming?.playRequested = ProcessInfo.processInfo.systemUptime
@@ -477,7 +491,8 @@ extension PlayerEngine {
         seekTarget = nil
         publishCurrent(next, startAt: 0, playing: playbackAllowed)
         applyVolume()
-        if next.youtubeLoader == nil, player.currentItem === next.item, next.item.status == .readyToPlay, player.timeControlStatus == .playing {
+        if next.youtubeLoader == nil, player.currentItem === next.item,
+           next.item.status == .readyToPlay, player.timeControlStatus == .playing {
             streamCache.releaseHold()
             startupFinished(next)               // gapless handoff: already audible
         } else {
@@ -833,7 +848,14 @@ extension PlayerEngine {
     func handleFailure(_ p: PreparedItem, error: Error? = nil) {
         guard p === tracked || p === nextPrepared else { return }
         let error = p.youtubeLoader?.failure ?? error ?? p.item.error
-        let message = error?.localizedDescription ?? "Audio ended unexpectedly."
+        let message: String
+        if case .http(404)? = p.youtubeLoader?.failure as? YouTubeError {
+            message = p.youtubeLoader?.awaitingServerAudio == true
+                ? "The audio server couldn’t find this track (404)."
+                : "The audio URL is unavailable (404)."
+        } else {
+            message = error?.localizedDescription ?? "Audio ended unexpectedly."
+        }
         var kind = PlaybackWatchdog.classify(error, httpStatus: p.item.errorLog()?.events.last?.errorStatusCode)
         if p.resolved.kind == .cached || p.resolved.kind == .downloaded { kind = .other }
         PlaybackLog.logger.error("Item failed (\(p.entry.song.id), \(kind.rawValue)): \(message)")

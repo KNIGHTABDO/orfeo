@@ -324,11 +324,11 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                 let source = current
                 let chunk: YouTubeRangeTransfer.Chunk
                 if let onData {
-                    chunk = try await YouTubeRangeTransfer.shared.fetch(source, range: range, strict: true) { offset, chunk in
+                    chunk = try await YouTubeRangeTransfer.shared.playbackChunk(source, range: range) { offset, chunk in
                         onData(source, offset, chunk)
                     }
                 } else {
-                    chunk = try await YouTubeRangeTransfer.shared.fetch(source, range: range, strict: true)
+                    chunk = try await YouTubeRangeTransfer.shared.playbackChunk(source, range: range)
                 }
                 return (source, chunk)
             } catch let YouTubeError.http(status) where [403, 404, 410].contains(status) && current.client != "server" && renewals < 1 {

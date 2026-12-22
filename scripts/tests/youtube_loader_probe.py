@@ -25,6 +25,14 @@ with tempfile.TemporaryDirectory() as folder:
                     "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart", str(audio)], check=True)
     tone = audio.read_bytes()
     assert len(tone) > 32768
+    # Reuse the generated AAC packets to make a 1:30:59 recording without network access.
+    recording = Path(folder) / "long.m4a"
+    subprocess.run(["ffmpeg", "-v", "error", "-stream_loop", "-1", "-i", str(audio),
+                    "-t", "5459", "-c:a", "copy", "-movflags", "+faststart", str(recording)], check=True)
+    long_audio = recording.read_bytes()
+    assert len(long_audio) > 60 << 20
+failures = {0: 1, 65536: 2, 65536 + (60 << 20): 1}
+
 
 
 class Fixture(http.server.BaseHTTPRequestHandler):
@@ -33,9 +41,16 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         start, end = map(int, raw.removeprefix("bytes=").split("-"))
         path = self.path.split("?", 1)[0]
         data = tone if path == "/audio" else expected
+        if path == "/unknown-long":
+            data = long_audio
         end = min(end, len(data) - 1)
         requests.append({"fixture": path, "range": raw})
-        if path in ("/audio/missing", "/unknown-missing", "/expired", "/persistent", "/persistent-next"):
+        if path == "/unknown-long" and failures.get(start, 0):
+            failures[start] -= 1
+            body, status = b"", 502
+        elif path == "/unknown-gateway":
+            body, status = b"", 502
+        elif path in ("/audio/missing", "/unknown-missing", "/expired", "/persistent", "/persistent-next"):
             body, status = b"", 404
         elif path in ("/short200", "/complete200", "/unknown-ignored-range"):
             body = expected[:4] if path == "/short200" else expected
@@ -130,7 +145,7 @@ actor YouTubeMusic {
   }
   let unknown = url.path.hasPrefix("/unknown-")
   return YTStream(url:url,userAgent:nil,contentLength:unknown ? nil : 16,
-                  client:unknown ? "server" : "fixture",expires:.distantFuture,chunkSize:4,itag:140)
+                  client:unknown ? "server" : "fixture",expires:.distantFuture,chunkSize:unknown ? 524288 : 4,itag:140)
  }
  func renew(videoId:String,expired:YTStream,status:Int) async throws -> YTStream {
   var new = expired
@@ -166,8 +181,11 @@ main = r'''
   while loader.queue.sync(execute: { r.outcome == "pending" }) {
     try! await Task.sleep(for:.milliseconds(10))
   }
+  if url.path == "/unknown-long" {
+    try! r.dataRequest!.received.write(to:URL(fileURLWithPath:CommandLine.arguments[3]))
+  }
   let out:[String:Any] = ["outcome":r.outcome,"receivedBytes":r.dataRequest!.received.count,
-    "bytesBase64":r.dataRequest!.received.base64EncodedString(),"declaredLength":r.contentInformationRequest!.contentLength]
+    "bytesBase64":url.path == "/unknown-long" ? "" : r.dataRequest!.received.base64EncodedString(),"declaredLength":r.contentInformationRequest!.contentLength]
   let data=try! JSONSerialization.data(withJSONObject:out,options:[.sortedKeys]);print(String(data:data,encoding:.utf8)!)
  }
 }
@@ -185,12 +203,13 @@ try:
             "source_sha256": hashlib.sha256(loader.encode()).hexdigest(),
             "cases": [],
         }
-        for case in ("audio", "expired", "persistent", "unknown-missing", "correct", "wrong-range", "wrong-total", "short206", "short200", "complete200",
+        recovered_long = Path(temp) / "recovered.m4a"
+        for case in ("unknown-long", "unknown-gateway", "audio", "expired", "persistent", "unknown-missing", "correct", "wrong-range", "wrong-total", "short206", "short200", "complete200",
                      "unknown-correct", "unknown-ignored-range", "zero-length-all", "etag-change", "renew-same", "renew-changed"):
             before = len(requests)
             case_path = "correct" if case == "zero-length-all" else case
             requested_length = "0" if case == "zero-length-all" else "16"
-            run = subprocess.run([str(binary), f"http://127.0.0.1:{server.server_port}/{case_path}", requested_length],
+            run = subprocess.run([str(binary), f"http://127.0.0.1:{server.server_port}/{case_path}", requested_length, str(recovered_long)],
                                  capture_output=True, text=True, timeout=30)
             if run.returncode:
                 raise RuntimeError(run.stderr)
@@ -198,6 +217,8 @@ try:
             output["cases"].append({"fixture": case, "result": result, "requests": requests[before:]})
         outcomes = {item["fixture"]: item["result"]["outcome"] for item in output["cases"]}
         assert outcomes == {
+            "unknown-long": "success",
+            "unknown-gateway": "failure:YouTube Music answered with HTTP 502.",
             "audio": "success",
             "expired": "success",
             "persistent": "failure:YouTube Music answered with HTTP 404.",
@@ -214,7 +235,7 @@ try:
             "etag-change": "failure:The YouTube audio changed while recovering. Retry playback.",
             "renew-same": "success",
             "renew-changed": "failure:The YouTube audio changed while recovering. Retry playback.",
-        }, (outcomes, output["cases"])
+        }, outcomes
         by_fixture = {item["fixture"]: item["result"] for item in output["cases"]}
         expected_b64 = "MDEyMzQ1Njc4OWFiY2RlZg=="
         assert by_fixture["correct"]["bytesBase64"] == expected_b64
@@ -240,7 +261,14 @@ try:
         pcm = subprocess.run(["ffmpeg", "-v", "error", "-i", "pipe:0", "-f", "s16le", "-ac", "1",
                               "-ar", "44100", "pipe:1"], input=recovered, stdout=subprocess.PIPE, check=True).stdout
         assert len(pcm) >= 6 * 44100 * 2 and any(pcm[:44100])
-        print(f"{len(outcomes)} loader fixtures passed, including 404 to six seconds of decoded AAC")
+        assert sum(r["fixture"] == "/unknown-gateway" for r in requests) == 3
+        assert not any(failures.values())
+        assert recovered_long.read_bytes() == long_audio
+        for position in (3, 5450):
+            samples = subprocess.check_output(["ffmpeg", "-v", "error", "-ss", str(position),
+                                               "-i", str(recovered_long), "-t", "1", "-f", "s16le", "pipe:1"])
+            assert any(samples)
+        print(f"{len(outcomes)} fixtures passed, including byte-exact 1:30:59 recovery and bounded 502 retries")
 finally:
     server.shutdown()
     server.server_close()

@@ -22,6 +22,7 @@ enum YouTubeError: LocalizedError {
 
 /// A direct audio URL minted by one InnerTube client. Media requests must send the same user agent.
 struct YTStream: Sendable {
+    static let serverTimeout: TimeInterval = 120
     var url: URL
     var userAgent: String?
     var contentLength: Int64?
@@ -33,7 +34,7 @@ struct YTStream: Sendable {
 
     func request(range: ClosedRange<Int64>?) -> URLRequest {
         // A cold server cache may need to fill before it can serve a range.
-        var request = URLRequest(url: url, timeoutInterval: client == "server" ? 120 : 30)
+        var request = URLRequest(url: url, timeoutInterval: client == "server" ? Self.serverTimeout : 30)
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         if let userAgent { request.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
         if let range { request.setValue("bytes=\(range.lowerBound)-\(range.upperBound)", forHTTPHeaderField: "Range") }
@@ -74,7 +75,7 @@ struct VerifiedStream: Sendable {
         for var stream in choices.prefix(3) {
             try Task.checkCancellation()
             do {
-                let chunk = try await YouTubeRangeTransfer.shared.fetch(stream, range: 0...32767, strict: true)
+                let chunk = try await YouTubeRangeTransfer.shared.playbackChunk(stream, range: 0...32767)
                 let head = try YTHead.verified(url: stream.url, chunk: chunk)
                 stream.contentLength = head.total
                 return VerifiedStream(stream: stream, head: head)

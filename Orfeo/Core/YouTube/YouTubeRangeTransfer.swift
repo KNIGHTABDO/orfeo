@@ -58,6 +58,22 @@ final class YouTubeRangeTransfer: @unchecked Sendable {
         }
     }
 
+    /// A gateway error arrives before any bytes of this response are delivered.
+    /// Retry only this range so AVPlayer keeps its buffer, position and other reads.
+    func playbackChunk(_ stream: YTStream, range: ClosedRange<Int64>,
+                       onData: (@Sendable (Int64, Chunk) -> Void)? = nil) async throws -> Chunk {
+        var retries = 0
+        while true {
+            try Task.checkCancellation()
+            do {
+                return try await fetch(stream, range: range, strict: true, onData: onData)
+            } catch YouTubeError.http(let status) where [502, 503, 504].contains(status) && retries < 2 {
+                retries += 1
+                try await Task.sleep(for: .milliseconds(retries == 1 ? 400 : 1200))
+            }
+        }
+    }
+
     func fetch(_ stream: YTStream, range: ClosedRange<Int64>, strict: Bool = false,
                onData: (@Sendable (Int64, Chunk) -> Void)? = nil) async throws -> Chunk {
         guard range.lowerBound >= 0, range.upperBound < Int64.max,

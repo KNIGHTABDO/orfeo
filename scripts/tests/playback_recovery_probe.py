@@ -14,6 +14,7 @@ import Foundation
 struct Song: Codable, Sendable {
     var title: String
     var isYouTube = false
+    var durationSeconds: Double = 180
     var id: String { title }
     var youTubeVideoId: String? { isYouTube ? id : nil }
 }
@@ -30,9 +31,14 @@ let AVFoundationErrorDomain = "AV"
 enum AVError {
     enum Code: Int { case decodeFailed, decoderNotFound, fileFormatNotRecognized, formatUnsupported, operationNotSupportedForAsset }
 }
+enum LongTrackPositions { static let minimumDuration: Double = 900 }
+struct YTStream {
+    static let serverTimeout: Double = 120
+    var client: String
+}
 actor YouTubeMusic {
     static let shared = YouTubeMusic()
-    func prepareRetry(videoId: String, failed: String) {}
+    func prepareRetry(videoId: String, failed: YTStream) {}
 }
 final class Deck {
     enum Status { case playing, paused }
@@ -43,7 +49,7 @@ final class Deck {
     func endOfSongReached() {}
     var isPlaybackLikelyToKeepUp = false
     var timeControlStatus = Status.playing
-    var playbackStream: String?
+    var playbackStream: YTStream?
     var resolvingSource = false, awaitingServerAudio = false
     var finished = true
     enum Phase { case scheduled, mixing }
@@ -195,6 +201,29 @@ RUNNER = r'''
                 precondition(engine.activation == nil)
             }
         }
+        let cold = PlayerEngine()
+        let long = PreparedItem(Song(title: "Long", isYouTube: true, durationSeconds: 5459))
+        cold.tracked = long
+        cold.order = [long.entry]
+        cold.selectForPlayback(long.entry)
+        long.item.awaitingServerAudio = true
+        cold.seekTarget = 3
+        for t in 0...80 {
+            cold.watchdog.now = Double(t)
+            cold.watchdog.tick(cold)
+            precondition(cold.message == nil && cold.activation == nil && cold.seekTarget == 3)
+        }
+        long.item.awaitingServerAudio = false
+        cold.seekTarget = nil
+        cold.watchdog.tick(cold)
+        precondition(cold.message == nil && !cold.watchdog.hasActiveWork)
+        long.item.awaitingServerAudio = true
+        for t in 81...201 {
+            cold.watchdog.now = Double(t)
+            cold.watchdog.tick(cold)
+        }
+        precondition(cold.retryEntryID == long.entry.id && !cold.userWantsPlaying)
+
         let a = PreparedItem(Song(title: "A", isYouTube: true))
         let b = PreparedItem(Song(title: "B", isYouTube: true))
         let engine = PlayerEngine()

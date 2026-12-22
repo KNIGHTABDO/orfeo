@@ -18,6 +18,7 @@ final class PlaybackWatchdog {
     private var work: Task<Void, Never>?
     private var generation = 0
     private var entryID: UUID?
+    private var longServerWait: TimeInterval?
     private var seekWait: (generation: Int, since: TimeInterval)?
     private var failure: Failure?
     private var attempts = 0
@@ -53,6 +54,8 @@ final class PlaybackWatchdog {
         work?.cancel()
         work = nil
         sample = nil
+        longServerWait = nil
+        seekWait = nil
         progressingFor = 0
     }
 
@@ -182,6 +185,24 @@ final class PlaybackWatchdog {
     }
 
     private func tick(_ engine: PlayerEngine) {
+        // A long recording can take longer to prepare than the ordinary stall
+        // budget. Only extend the first server read, never an in-progress stall.
+        if let item = engine.tracked, engine.playbackAllowed, !engine.isScrubbing,
+           failure == nil, work == nil, item.youtubeLoader?.awaitingServerAudio == true,
+           item.entry.song.durationSeconds >= LongTrackPositions.minimumDuration {
+            let began = longServerWait ?? now
+            longServerWait = began
+            if now - began >= YTStream.serverTimeout {
+                engine.finishFailedItem(item, position: engine.seekTarget ?? engine.elapsedNow(),
+                                        message: "The audio server timed out.", permanent: false)
+            }
+            return
+        } else if longServerWait != nil {
+            longServerWait = nil
+            sample = nil
+            seekWait = nil
+            stalledFor = 0
+        }
         // A resume seek can be pending before AVPlayer has even loaded metadata.
         // Without a deadline it disables every other watchdog check indefinitely.
         if let item = engine.tracked, item.youtubeLoader != nil, engine.playbackAllowed,
@@ -250,7 +271,7 @@ final class PlaybackWatchdog {
             engine.finishFailedItem(item, position: position, message: "The stream stopped responding.", permanent: false)
         } else if stalledFor >= 20, rung < 3 {
             rung = 3
-            reload(item, engine: engine, position: position, fallback: true)
+            reload(item, engine: engine, position: position, fallback: item.youtubeLoader?.playbackStream?.client != "server")
         } else if stalledFor >= 8, rung < 2 {
             rung = 2
             reload(item, engine: engine, position: position, fallback: false)
@@ -269,8 +290,10 @@ final class PlaybackWatchdog {
             return
         }
         let delay = backoff[attempts]
+        // A forced server attempt that failed must allow normal source selection again.
+        let retryServer = rung >= 3 && failure.kind != .expiredURL && item.youtubeLoader?.playbackStream?.client != "server"
         reload(item, engine: engine, position: failure.position,
-               fallback: rung >= 3 && failure.kind != .expiredURL, delay: delay,
+               fallback: retryServer, delay: delay,
                refreshAddress: failure.kind == .network || failure.kind == .expiredURL)
     }
 

@@ -849,7 +849,11 @@ extension PlayerEngine {
         guard p === tracked || p === nextPrepared else { return }
         let error = p.youtubeLoader?.failure ?? error ?? p.item.error
         let message: String
-        if case .http(404)? = p.youtubeLoader?.failure as? YouTubeError {
+        if case .http(let status)? = p.youtubeLoader?.failure as? YouTubeError, [502, 503, 504].contains(status) {
+            message = p.youtubeLoader?.playbackStream?.client == "server"
+                ? "The backup audio server is unavailable (\(status))."
+                : "The audio stream is unavailable (\(status))."
+        } else if case .http(404)? = p.youtubeLoader?.failure as? YouTubeError {
             message = p.youtubeLoader?.awaitingServerAudio == true
                 ? "The audio server couldn’t find this track (404)."
                 : "The audio URL is unavailable (404)."

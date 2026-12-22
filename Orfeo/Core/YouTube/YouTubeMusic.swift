@@ -4,6 +4,7 @@ enum YouTubeError: LocalizedError {
     case disabled(String?)
     case unavailable(String)
     case http(Int)
+    case preparationFailed(String)
     case invalidResponse
     case unsupportedRangeResponse
     case representationChanged
@@ -13,10 +14,30 @@ enum YouTubeError: LocalizedError {
         case .disabled(let message): message ?? "YouTube Music is turned off for now."
         case .unavailable(let reason): reason
         case .http(let code): "YouTube Music answered with HTTP \(code)."
+        case .preparationFailed(let message): message
         case .invalidResponse: "YouTube Music sent something unexpected."
         case .unsupportedRangeResponse: "The YouTube audio server did not honor a byte-range request. Retry playback."
         case .representationChanged: "The YouTube audio changed while recovering. Retry playback."
         }
+    }
+}
+
+/// User-initiated playback through the official visible player.
+struct YouTubePlayerLink: Identifiable {
+    let id: UUID
+    let embed: URL
+    let music: URL
+
+    init?(entryID: UUID, videoID: String, position: TimeInterval) {
+        guard videoID.utf8.count == 11,
+              videoID.utf8.allSatisfy({ (65...90).contains($0) || (97...122).contains($0)
+                  || (48...57).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
+        let seconds = Int(position.isFinite ? min(max(position, 0), Double(Int32.max)) : 0)
+        guard let embed = URL(string: "https://www.youtube.com/embed/\(videoID)?playsinline=1&start=\(seconds)"),
+              let music = URL(string: "https://music.youtube.com/watch?v=\(videoID)") else { return nil }
+        self.id = entryID
+        self.embed = embed
+        self.music = music
     }
 }
 
@@ -72,10 +93,20 @@ struct VerifiedStream: Sendable {
             choices = choices.filter { $0.itag != failedTag } + choices.filter { $0.itag == failedTag }
         }
         var lastError: Error = YouTubeError.invalidResponse
-        for var stream in choices.prefix(3) {
+        let candidates = choices.prefix(3)
+        for (index, candidate) in candidates.enumerated() {
+            var stream = candidate
             try Task.checkCancellation()
             do {
-                let chunk = try await YouTubeRangeTransfer.shared.playbackChunk(stream, range: 0...32767)
+                // Don't spend the player's deadline retrying a bad link while another
+                // encoding of this same upload is available.
+                let transfer = YouTubeRangeTransfer.shared
+                let chunk: YouTubeRangeTransfer.Chunk
+                if index + 1 < candidates.count {
+                    chunk = try await transfer.fetch(stream, range: 0...32767, strict: true, allowCapped: true)
+                } else {
+                    chunk = try await transfer.playbackChunk(stream, range: 0...32767)
+                }
                 let head = try YTHead.verified(url: stream.url, chunk: chunk)
                 stream.contentLength = head.total
                 return VerifiedStream(stream: stream, head: head)
@@ -139,7 +170,6 @@ actor YouTubeMusic {
         guard !didScheduleWarmUp else { return }
         didScheduleWarmUp = true
         Task(priority: .utility) {
-            try? await Task.sleep(for: .seconds(3))
             await warmUp()
         }
     }

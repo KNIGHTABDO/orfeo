@@ -5,7 +5,7 @@ import Foundation
 @MainActor
 final class PlaybackWatchdog {
     enum FailureKind: String {
-        case network, expiredURL, decode, other
+        case network, expiredURL, decode, backupFailed, other
     }
 
     private struct Failure {
@@ -284,7 +284,9 @@ final class PlaybackWatchdog {
 
     private func recoverFailure(_ failure: Failure, item: PreparedItem, engine: PlayerEngine) {
         let limit = item.youtubeLoader == nil ? backoff.count : youtubeRetryLimit
-        if (failure.kind == .decode && item.youtubeLoader == nil) || attempts >= limit {
+        // The range loader already exhausted gateway retries, or the server
+        // reported a preparation failure. A full reload repeats the same work.
+        if failure.kind == .backupFailed || (failure.kind == .decode && item.youtubeLoader == nil) || attempts >= limit {
             engine.finishFailedItem(item, position: failure.position, message: failure.message,
                                     permanent: failure.kind == .decode)
             return
@@ -367,6 +369,7 @@ final class PlaybackWatchdog {
     }
 
     static func classify(_ error: Error?, httpStatus: Int?) -> FailureKind {
+        if case .preparationFailed? = error as? YouTubeError { return .backupFailed }
         if case .http(let status)? = error as? YouTubeError, [403, 404, 410].contains(status) { return .expiredURL }
         if httpStatus == 403 || httpStatus == 404 || httpStatus == 410 { return .expiredURL }
         guard let error else { return .other }

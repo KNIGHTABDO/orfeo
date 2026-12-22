@@ -43,12 +43,16 @@ class Fixture(http.server.BaseHTTPRequestHandler):
         data = tone if path == "/audio" else expected
         if path == "/unknown-long":
             data = long_audio
+        if path == "/capped":
+            end = min(end, start + 1)
         end = min(end, len(data) - 1)
         requests.append({"fixture": path, "range": raw})
         if path == "/unknown-long" and failures.get(start, 0):
             failures[start] -= 1
             body, status = b"", 502
-        elif path == "/unknown-gateway":
+        elif path == "/unknown-prepare":
+            body, status = b'{"error":"video unavailable https://private.invalid/token"}', 502
+        elif path in ("/unknown-gateway", "/audio/gateway"):
             body, status = b"", 502
         elif path in ("/audio/missing", "/unknown-missing", "/expired", "/persistent", "/persistent-next"):
             body, status = b"", 404
@@ -80,7 +84,7 @@ class Fixture(http.server.BaseHTTPRequestHandler):
                 self.send_header("ETag", '"stable"')
             elif path not in ("/wrong-range", "/wrong-total"):
                 self.send_header("ETag", '"stable"')
-        self.send_header("Content-Type", "audio/mp4")
+        self.send_header("Content-Type", "application/json" if path == "/unknown-prepare" else "audio/mp4")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         try:
@@ -135,7 +139,9 @@ actor YouTubeMusic {
    var missing = good
    missing.url = url.appendingPathComponent("missing")
    missing.itag = 140
-   let chosen = try await VerifiedStream.firstPlayable([missing, missing, good], avoiding:nil)
+   var gateway = missing
+   gateway.url = url.appendingPathComponent("gateway")
+   let chosen = try await VerifiedStream.firstPlayable([missing, missing, gateway, good], avoiding:nil)
    precondition(chosen.stream.itag == 139)
    missing.url = url.appendingPathComponent("avoid")
    let retry = try await VerifiedStream.firstPlayable([missing, good], avoiding:140)
@@ -168,6 +174,11 @@ main = r'''
     let chunk = YouTubeRangeTransfer.Chunk(data:Data(bytes.utf8),total:100,entityTag:nil)
     precondition(((try? YTHead.verified(url:url,chunk:chunk)) != nil) == valid)
   }
+  let id = UUID()
+  let link = YouTubePlayerLink(entryID:id, videoID:fixtureID, position:5432.99)!
+  precondition(link.id == id && link.embed.absoluteString == "https://www.youtube.com/embed/\(fixtureID)?playsinline=1&start=5432")
+  precondition(link.music.absoluteString == "https://music.youtube.com/watch?v=\(fixtureID)")
+  precondition(YouTubePlayerLink(entryID:id, videoID:"a/b?cdefghi", position:0) == nil)
   let loader = YouTubeResourceLoader(videoId:fixtureID,serverOnly:false)
   precondition(YouTubeResourceLoader.videoId(in:YouTubeResourceLoader.url(videoId:fixtureID)!) == fixtureID)
   let av = AVAssetResourceLoader()
@@ -204,7 +215,7 @@ try:
             "cases": [],
         }
         recovered_long = Path(temp) / "recovered.m4a"
-        for case in ("unknown-long", "unknown-gateway", "audio", "expired", "persistent", "unknown-missing", "correct", "wrong-range", "wrong-total", "short206", "short200", "complete200",
+        for case in ("unknown-long", "unknown-gateway", "unknown-prepare", "capped", "audio", "expired", "persistent", "unknown-missing", "correct", "wrong-range", "wrong-total", "short206", "short200", "complete200",
                      "unknown-correct", "unknown-ignored-range", "zero-length-all", "etag-change", "renew-same", "renew-changed"):
             before = len(requests)
             case_path = "correct" if case == "zero-length-all" else case
@@ -218,6 +229,8 @@ try:
         outcomes = {item["fixture"]: item["result"]["outcome"] for item in output["cases"]}
         assert outcomes == {
             "unknown-long": "success",
+            "capped": "success",
+            "unknown-prepare": "failure:This recording is unavailable to the backup player.",
             "unknown-gateway": "failure:YouTube Music answered with HTTP 502.",
             "audio": "success",
             "expired": "success",
@@ -262,6 +275,10 @@ try:
                               "-ar", "44100", "pipe:1"], input=recovered, stdout=subprocess.PIPE, check=True).stdout
         assert len(pcm) >= 6 * 44100 * 2 and any(pcm[:44100])
         assert sum(r["fixture"] == "/unknown-gateway" for r in requests) == 3
+        assert sum(r["fixture"] == "/unknown-prepare" for r in requests) == 1
+        assert by_fixture["unknown-prepare"]["receivedBytes"] == 0
+        assert sum(r["fixture"] == "/audio/gateway" for r in requests) == 1
+        assert by_fixture["capped"]["bytesBase64"] == expected_b64
         assert not any(failures.values())
         assert recovered_long.read_bytes() == long_audio
         for position in (3, 5450):

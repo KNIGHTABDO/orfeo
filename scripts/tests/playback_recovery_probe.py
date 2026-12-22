@@ -26,7 +26,7 @@ struct QueueEntry {
     let song: Song
 }
 enum SourceKind { case streaming, downloaded, cached }
-enum YouTubeError: Error { case http(Int) }
+enum YouTubeError: Error { case http(Int), preparationFailed(String) }
 let AVFoundationErrorDomain = "AV"
 enum AVError {
     enum Code: Int { case decodeFailed, decoderNotFound, fileFormatNotRecognized, formatUnsupported, operationNotSupportedForAsset }
@@ -223,6 +223,17 @@ RUNNER = r'''
             cold.watchdog.tick(cold)
         }
         precondition(cold.retryEntryID == long.entry.id && !cold.userWantsPlaying)
+
+        let backup = PlayerEngine()
+        let failed = PreparedItem(Song(title: "backup", isYouTube: true))
+        backup.order = [failed.entry, long.entry]
+        backup.tracked = failed
+        backup.selectForPlayback(failed.entry)
+        let kind = PlaybackWatchdog.classify(YouTubeError.preparationFailed("failed"), httpStatus: nil)
+        precondition(kind == .backupFailed)
+        backup.watchdog.recordFailure(failed, position: 3, message: "failed", kind: kind, engine: backup)
+        precondition(!backup.watchdog.hasActiveWork && backup.retryEntryID == failed.entry.id)
+        precondition(backup.currentTime == 3 && backup.loaded == nil && backup.activation == nil)
 
         let a = PreparedItem(Song(title: "A", isYouTube: true))
         let b = PreparedItem(Song(title: "B", isYouTube: true))

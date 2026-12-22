@@ -677,16 +677,22 @@ actor YouTubeMusic {
                     }
                 }
                 var failures: [String] = []
+                var longFile: VerifiedStream?
                 for await candidate in group {
                     switch candidate {
                     case .stream(let stream):
+                        // A long direct file takes minutes to start: give the other clients the chance to offer HLS.
+                        if !stream.stream.playlist, (stream.stream.contentLength ?? 0) > Self.practicalFileLength {
+                            longFile = longFile ?? stream
+                            continue
+                        }
                         group.cancelAll()
                         return (stream, failures)
                     case .failed(let reason):
                         failures.append(reason)
                     }
                 }
-                return (nil, failures)
+                return (longFile, failures)
             }
             reasons.append(contentsOf: winner.1)
             if let winner = winner.0, !Task.isCancelled {

@@ -7,7 +7,6 @@ struct MainTabsView: View {
 
     @Environment(UIState.self) private var ui
     @Environment(AppModel.self) private var app
-    @Environment(PlayerEngine.self) private var player
     @Environment(TabNavigationModel.self) private var nav
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -138,7 +137,7 @@ struct MainTabsView: View {
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
         }
-        .miniPlayerBottomAccessory(isEnabled: player.currentSong != nil, namespace: playerZoomNamespace)
+        .modifier(MiniPlayerBottomAccessoryModifier(namespace: playerZoomNamespace))
     }
 
     private var compactTabs: some View {
@@ -197,7 +196,7 @@ struct MainTabsView: View {
         }
         .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
-        .miniPlayerBottomAccessory(isEnabled: player.currentSong != nil, namespace: playerZoomNamespace)
+        .modifier(MiniPlayerBottomAccessoryModifier(namespace: playerZoomNamespace))
     }
 
     private func keepSelectedTabValid(for sizeClass: UserInterfaceSizeClass?) {
@@ -213,9 +212,12 @@ struct MainTabsView: View {
     }
 }
 
+/// Watches the current song itself, so a song change doesn't rebuild every tab and its navigation stack.
 private struct MiniPlayerBottomAccessoryModifier: ViewModifier {
-    let isEnabled: Bool
     let namespace: Namespace.ID
+    @Environment(PlayerEngine.self) private var player
+
+    private var isEnabled: Bool { player.currentSong != nil }
 
     func body(content: Content) -> some View {
         if #available(iOS 26.1, *) {
@@ -231,11 +233,5 @@ private struct MiniPlayerBottomAccessoryModifier: ViewModifier {
                 content
             }
         }
-    }
-}
-
-private extension View {
-    func miniPlayerBottomAccessory(isEnabled: Bool, namespace: Namespace.ID) -> some View {
-        modifier(MiniPlayerBottomAccessoryModifier(isEnabled: isEnabled, namespace: namespace))
     }
 }

@@ -11,7 +11,8 @@ struct MiniPlayerView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     /// Horizontal offset of the title while the user swipes to skip.
-    @State private var swipeOffset: CGFloat = 0
+    /// Gesture state: it also springs back when the system cancels the swipe (a menu, the full player opening).
+    @GestureState(resetTransaction: Transaction(animation: .snappy)) private var swipeOffset: CGFloat = 0
 
     private static let skipThreshold: CGFloat = 60
 
@@ -167,12 +168,12 @@ struct MiniPlayerView: View {
 
     private var swipeGesture: some Gesture {
         DragGesture(minimumDistance: 20)
-            .onChanged { value in
+            .updating($swipeOffset) { value, offset, _ in
                 let dx = value.translation.width, dy = value.translation.height
                 guard abs(dx) > abs(dy) else { return }
                 // Rubber band beyond the threshold so the title never runs off the bar.
                 let limit = Self.skipThreshold * 1.5
-                swipeOffset = abs(dx) < limit ? dx : (dx > 0 ? 1 : -1) * (limit + (abs(dx) - limit) * 0.2)
+                offset = abs(dx) < limit ? dx : (dx > 0 ? 1 : -1) * (limit + (abs(dx) - limit) * 0.2)
             }
             .onEnded { value in
                 let dx = value.translation.width, dy = value.translation.height
@@ -186,7 +187,6 @@ struct MiniPlayerView: View {
                         player.previous()
                     }
                 }
-                withAnimation(.snappy) { swipeOffset = 0 }
             }
     }
 }

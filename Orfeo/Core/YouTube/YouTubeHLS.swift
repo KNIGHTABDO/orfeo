@@ -1,8 +1,9 @@
 import Foundation
 
-/// YouTube's own HLS audio for a recording. YouTube refuses direct links past their first MiB in some visitor
-/// sessions; the HLS renditions of the same recording keep working there, at any length, and cover live streams.
-/// AVPlayer gets the audio-only media playlist from `YouTubeResourceLoader` and loads the segments itself.
+/// YouTube's own HLS audio for a recording. AVPlayer has to read a whole fragmented direct file before it plays one
+/// (580 MB for a ten hour recitation), and YouTube refuses direct links past their first MiB in some visitor sessions.
+/// The HLS audio starts at once at any length and keeps working there; live streams have nothing else.
+/// `YouTubeResourceLoader` redirects AVPlayer to the audio playlist, which it then plays by itself.
 enum YouTubeHLS {
     struct Rendition: Equatable {
         let url: URL
@@ -12,7 +13,6 @@ enum YouTubeHLS {
 
     /// AAC-LC first, then the smaller HE-AAC rendition.
     static let itags = [234, 233]
-    static let contentType = "public.m3u-playlist"
 
     private static let session: URLSession = {
         let configuration = URLSessionConfiguration.ephemeral
@@ -21,35 +21,14 @@ enum YouTubeHLS {
         return URLSession(configuration: configuration)
     }()
 
-    static func verified(manifest: URL, client: String, userAgent: String?, avoiding failedTag: Int?) async throws -> VerifiedStream {
-        var choices = renditions(in: try await text(manifest, userAgent: userAgent))
-        if let failedTag {
-            choices = choices.filter { $0.itag != failedTag } + choices.filter { $0.itag == failedTag }
+    /// The recording's audio playlist. A rendition that just failed is only used when there is no other.
+    static func stream(manifest: URL, client: String, userAgent: String?, avoiding failedTag: Int?) async throws -> YTStream {
+        let choices = renditions(in: try await text(manifest, userAgent: userAgent))
+        guard let choice = choices.first(where: { $0.itag != failedTag }) ?? choices.first else {
+            throw YouTubeError.invalidResponse
         }
-        var lastError: Error = YouTubeError.invalidResponse
-        for choice in choices.prefix(2) {
-            let stream = YTStream(url: choice.url, userAgent: userAgent, contentLength: nil, client: client,
-                                  expires: expiry(of: choice.url), chunkSize: 0, itag: choice.itag, playlist: true)
-            do {
-                return VerifiedStream(stream: stream, head: try await playlist(stream))
-            } catch {
-                try Task.checkCancellation()
-                lastError = error
-            }
-        }
-        throw lastError
-    }
-
-    /// The media playlist, checked to list audio segments.
-    static func playlist(_ stream: YTStream) async throws -> YTHead {
-        let body = try await text(stream.url, userAgent: stream.userAgent)
-        guard body.contains("#EXTINF") else { throw YouTubeError.invalidResponse }
-        let data = Data(body.utf8)
-        return YTHead(url: stream.url, data: data, entityTag: nil, total: Int64(data.count))
-    }
-
-    static func isLive(_ playlist: Data) -> Bool {
-        playlist.range(of: Data("#EXT-X-ENDLIST".utf8)) == nil
+        return YTStream(url: choice.url, userAgent: userAgent, contentLength: nil, client: client,
+                        expires: expiry(of: choice.url), chunkSize: 0, itag: choice.itag, playlist: true)
     }
 
     /// Audio renditions of a master playlist, best first. A dubbed upload lists every language; the default one wins.

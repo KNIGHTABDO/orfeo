@@ -15,7 +15,8 @@ struct YouTubeLibraryMatching: ViewModifier {
     @Environment(LibraryRepository.self) private var library
     @Environment(AppModel.self) private var app
     @State private var matches: [String: Song] = [:]
-    @State private var appliedRequest: Request?
+    /// Matches are keyed by song, so the previous ones stay up (no flicker) while a changed library is matched again.
+    @State private var appliedAccount: Int?
 
     private struct Request: Equatable {
         let songs: [Song]
@@ -32,7 +33,7 @@ struct YouTubeLibraryMatching: ViewModifier {
             let index = query.value
             let request = Request(songs: songs, revision: index.revision, account: account)
             content
-                .environment(\.youTubeLibraryMatches, appliedRequest == request ? matches : [:])
+                .environment(\.youTubeLibraryMatches, appliedAccount == account ? matches : [:])
                 .task(id: ObjectIdentifier(query)) {
                     await query.runWhileObserved()
                 }
@@ -48,16 +49,16 @@ struct YouTubeLibraryMatching: ViewModifier {
                     guard !Task.isCancelled, account == app.accountActivation else { return }
                     let byID = Dictionary(rows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
                     matches = found.compactMapValues { byID[$0] }
-                    appliedRequest = request
+                    appliedAccount = account
                 }
         }
     }
 }
 
-struct InLibraryBadge: View {
-    var body: some View {
-        Label("In Library", systemImage: "checkmark")
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(.secondary)
+extension Bool {
+    /// Marks a row that plays the library's own copy. In the subtitle, so rows keep their height when matches arrive.
+    func inLibrarySubtitle(_ subtitle: String?) -> String? {
+        guard self else { return subtitle }
+        return ["In Library", subtitle].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }

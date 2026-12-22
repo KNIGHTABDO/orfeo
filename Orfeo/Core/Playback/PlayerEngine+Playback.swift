@@ -801,7 +801,16 @@ extension PlayerEngine {
         if p.startupTiming?.mediaBuffered == nil, !p.item.loadedTimeRanges.isEmpty {
             p.startupTiming?.mediaBuffered = ProcessInfo.processInfo.systemUptime
         }
-        let d = p.songTime(p.item.duration.seconds)
+        var d = p.songTime(p.item.duration.seconds)
+        // AVPlayer counts YouTube's fragmented files twice (their header, then their fragments): without this the
+        // scrubber shows double the length and the song ends in as much silence.
+        let listed = p.entry.song.durationSeconds
+        if p.entry.song.isYouTube, listed > 0, d.isFinite, abs(d / 2 - listed) < 3 {
+            d /= 2
+            if !p.item.forwardPlaybackEndTime.isNumeric {
+                p.item.forwardPlaybackEndTime = CMTime(seconds: p.itemTime(d), preferredTimescale: 600_000)
+            }
+        }
         if !p.isRadio, d.isFinite, d > 0, abs(d - duration) > 0.5 {
             duration = d
             nowPlaying.updateDuration(d)

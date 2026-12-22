@@ -86,7 +86,8 @@ struct YTHead: Sendable {
 /// preferred URL must not discard the other formats in the player response.
 struct VerifiedStream: Sendable {
     let stream: YTStream
-    let head: YTHead
+    /// nil for HLS: AVPlayer loads that itself.
+    let head: YTHead?
 
     /// In some visitor sessions YouTube serves a direct link only up to here and answers 403 for the rest.
     private static let enforcedOffset: Int64 = 1 << 20
@@ -172,9 +173,6 @@ actor YouTubeMusic {
     private static let lastGoodClientKey = "youtube.lastGoodClient"
     private var failedFormats: [String: (tag: Int, until: Date)] = [:]
     private var playlistFailedAt: [String: Date] = [:]
-    /// Clients whose direct links YouTube is refusing in this visitor session; their HLS audio is used meanwhile.
-    private var directBlockedUntil: [String: Date] = [:]
-    private static let directBlockDuration: TimeInterval = 30 * 60
     private static let maxHeads = 8
 
     private init() {
@@ -221,9 +219,7 @@ actor YouTubeMusic {
         return head
     }
 
-    private func storeHead(_ head: YTHead, videoId: String, stream: YTStream) {
-        // A live playlist is stale within seconds, and one for a ten hour recording is several MB.
-        if stream.playlist, head.data.count > 2 << 20 || YouTubeHLS.isLive(head.data) { return }
+    private func storeHead(_ head: YTHead, videoId: String) {
         heads[videoId] = head
         headOrder.removeAll { $0 == videoId }
         headOrder.append(videoId)
@@ -502,7 +498,7 @@ actor YouTubeMusic {
 
     // MARK: Streams
 
-    /// Only publish direct URLs after the origin has served the first audio range.
+    /// The recording's HLS audio, or a direct link once the origin has served its first range.
     func stream(videoId: String) async throws -> YTStream {
         try Task.checkCancellation()
         if let cached = streams[videoId] {
@@ -595,11 +591,8 @@ actor YouTubeMusic {
     }
 
     func reject(videoId: String, stream: YTStream) {
-        let blocked = !stream.playlist && stream.client != "server" && stream.expires > Date()
-        if blocked { directBlockedUntil[stream.client] = Date().addingTimeInterval(Self.directBlockDuration) }
         guard streams[videoId]?.url == stream.url else { return }
-        // Only the direct links are refused then: the same client's HLS audio is still worth asking for.
-        if !blocked { rejected[videoId, default: [:]][stream.client] = Date().addingTimeInterval(30) }
+        rejected[videoId, default: [:]][stream.client] = Date().addingTimeInterval(30)
         invalidate(videoId: videoId)
     }
 
@@ -698,7 +691,7 @@ actor YouTubeMusic {
             reasons.append(contentsOf: winner.1)
             if let winner = winner.0, !Task.isCancelled {
                 lastGoodClient = winner.stream.client
-                storeHead(winner.head, videoId: videoId, stream: winner.stream)
+                if let head = winner.head { storeHead(head, videoId: videoId) }
                 return winner.stream
             }
         }
@@ -724,41 +717,39 @@ actor YouTubeMusic {
         }
     }
 
-    /// What one player response offers: direct AAC files, and the HLS manifest of the same recording.
+    /// What one player response offers: the HLS manifest of the recording, and direct AAC files.
     private struct PlayerSource: Sendable {
         let direct: [YTStream]
         let manifest: URL?
-        let isLive: Bool
     }
 
-    /// Direct files start fastest. HLS takes over when YouTube refuses them, when one just failed, and for live audio.
+    /// AVPlayer reads a direct file to its end before playing it, so past this size (about 20 minutes) one is a last resort.
+    private static let practicalFileLength: Int64 = 20 << 20
+
+    /// HLS first. A direct file stands in when there is no manifest, or when the HLS audio just failed and the file is small.
     private func verify(_ source: PlayerSource, videoId: String, key: String, client: YouTubeClientProfile,
                         avoiding failedTag: Int?) async throws -> VerifiedStream {
         guard let manifest = source.manifest else {
             return try await VerifiedStream.firstPlayable(source.direct, avoiding: failedTag)
         }
-        let directFailed = failedTag.map { !YouTubeHLS.itags.contains($0) } ?? false
-        let direct = source.isLive ? [] : source.direct
-        let hlsFirst = direct.isEmpty || directFailed || (directBlockedUntil[key] ?? .distantPast) > Date()
-        if !hlsFirst {
+        let small = source.direct.filter { ($0.contentLength ?? .max) <= Self.practicalFileLength }
+        if let failedTag, YouTubeHLS.itags.contains(failedTag), !small.isEmpty {
             do {
-                return try await VerifiedStream.firstPlayable(direct, avoiding: failedTag)
+                return try await VerifiedStream.firstPlayable(small, avoiding: nil)
             } catch {
                 try Task.checkCancellation()
-                if case .http(403)? = error as? YouTubeError {
-                    directBlockedUntil[key] = Date().addingTimeInterval(Self.directBlockDuration)
-                }
                 Log.playback.info("YouTube \(videoId): direct audio refused (\(error.localizedDescription)), using HLS")
             }
         }
         do {
-            return try await YouTubeHLS.verified(manifest: manifest, client: key,
-                                                 userAgent: client.userAgent.isEmpty ? nil : client.userAgent,
-                                                 avoiding: failedTag)
+            let userAgent = client.userAgent.isEmpty ? nil : client.userAgent
+            let stream = try await YouTubeHLS.stream(manifest: manifest, client: key, userAgent: userAgent, avoiding: failedTag)
+            return VerifiedStream(stream: stream, head: nil)
         } catch {
             try Task.checkCancellation()
-            guard hlsFirst, !direct.isEmpty else { throw error }
-            return try await VerifiedStream.firstPlayable(direct, avoiding: failedTag)
+            guard !source.direct.isEmpty else { throw error }
+            Log.playback.info("YouTube \(videoId): no HLS audio (\(error.localizedDescription)), using a direct link")
+            return try await VerifiedStream.firstPlayable(source.direct, avoiding: failedTag)
         }
     }
 
@@ -776,11 +767,10 @@ actor YouTubeMusic {
         }
         let manifest = (YouTubeParser.dig(root, "streamingData", "hlsManifestUrl") as? String)
             .flatMap { URL(string: $0) }.flatMap { $0.scheme == "https" ? $0 : nil }
-        let isLive = YouTubeParser.dig(root, "videoDetails", "isLive") as? Bool == true
         let direct: [YTStream]
         do { direct = try audioStreams(root, key: key, client: client) }
         catch { if manifest == nil { throw error }; direct = [] }
-        return PlayerSource(direct: direct, manifest: manifest, isLive: isLive)
+        return PlayerSource(direct: direct, manifest: manifest)
     }
 
     private func audioStreams(_ root: JSON, key: String, client: YouTubeClientProfile) throws -> [YTStream] {

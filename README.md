@@ -32,14 +32,14 @@
 
 **Orfeo** is an open-source iOS and iPadOS 26 app made of two halves:
 
-- **The music side**, a native SwiftUI client for [Navidrome](https://www.navidrome.org/) and other OpenSubsonic servers. It has an offline-first library, beat-matched **AutoMix** transitions, **YouTube Music** next to your own songs, animated Apple Music artwork on the lock screen, song recognition, an AI music assistant, widgets and Siri.
+- **The music side**, a native SwiftUI client for [Navidrome](https://www.navidrome.org/) and other OpenSubsonic servers. It has an offline-first library, beat-matched **AutoMix** transitions, **YouTube Music** next to your own songs, animated artwork, song recognition, an AI music assistant, widgets and Siri.
 - **Streamora**, a personal movie and TV app, with its native VLC player and Google Drive sync.
 
-Shake the phone to switch between them. Each side keeps its exact state while you use the other, and both share one lock screen. Because it is one app, it uses one App ID and one SideStore slot.
+Shake the phone to switch between them. Each side keeps its exact state while you use the other, and both share one lock screen. Because it is one app, it takes one SideStore slot.
 
-Orfeo is built entirely with Apple's own Liquid Glass APIs, without custom blur stacks. It ships as an unsigned IPA, so you can sideload it with a free Apple ID; no Mac is needed.
+Orfeo is built with Apple's own Liquid Glass APIs, without custom blur stacks. It ships as an unsigned IPA, so you can sideload it with a free Apple ID; no Mac is needed.
 
-> **Latest release: [v1.0.0](https://github.com/KNIGHTABDO/orfeo/releases/latest)**, Orfeo 1.0. The app opens with the intro film, and its last frame curls away into the live app. The IPA and the SideStore source are now named Orfeo.
+What changed in each version is in the [release notes](https://github.com/KNIGHTABDO/orfeo/releases).
 
 ## Screenshots
 
@@ -48,13 +48,19 @@ Orfeo is built entirely with Apple's own Liquid Glass APIs, without custom blur 
   <img src="docs/screenshots/ipad-album.jpg" width="49%" alt="Album on iPad" />
 </p>
 <p align="center">
-  <img src="docs/screenshots/ipad-player.jpg" width="49%" alt="Player with animated artwork" />
-  <img src="docs/screenshots/ipad-player-animated.jpg" width="49%" alt="Player with tall animated artwork" />
+  <img src="docs/screenshots/ipad-player.jpg" width="49%" alt="Player with synced lyrics on iPad" />
+  <img src="docs/screenshots/ipad-queue.jpg" width="49%" alt="Player with the queue and AutoMix on iPad" />
 </p>
+<p align="center">
+  <img src="docs/screenshots/iphone-lyrics.jpg" width="27%" alt="Synced lyrics on iPhone" />
+  <img src="docs/screenshots/iphone-queue.jpg" width="27%" alt="Queue on iPhone" />
+  <img src="docs/screenshots/iphone-customize.jpg" width="27%" alt="Customize screen on iPhone" />
+</p>
+<p align="center"><sub>iOS 26 simulator, captured by CI against the public Navidrome demo server</sub></p>
 <p align="center">
   <img src="docs/screenshots/ipad-lockscreen.jpg" width="60%" alt="Lock screen with animated Now Playing artwork" />
 </p>
-<p align="center"><sub>iPadOS 26 · a real library on Navidrome · animated Apple Music artwork in the player and on the lock screen</sub></p>
+<p align="center"><sub>A real iPad with a personal library: animated artwork on the lock screen</sub></p>
 
 ## Contents
 
@@ -91,8 +97,8 @@ Orfeo is distributed as a pre-built, unsigned `.ipa`. You install it with [SideS
      `https://github.com/KNIGHTABDO/orfeo/releases/latest/download/apps.json`.
      Updates then appear in SideStore by themselves.
    - **Manual:** download `Orfeo.ipa` from [Releases](https://github.com/KNIGHTABDO/orfeo/releases/latest), then in SideStore tap **+** and choose the file.
-3. **Sign in** to your Navidrome server with its address (for example `https://music.example.com`), your username and your password.
-4. **Optional:** open Streamora once (shake, then tap **Switch**) and sign in to Google Drive there. Your profiles, progress and settings come back from Drive. After that you can delete the standalone Streamora app.
+3. **Sign in** to your Navidrome server with its address (for example `https://music.example.com`), your username and your password. The sign-in form is pre-filled for the author's own server, so replace the name, address and username with yours.
+4. **Optional:** open Streamora once (shake, then tap **Switch**) and sign in to Google Drive there. Your profiles, progress and settings come back from Drive.
 
 > [!TIP]
 > **Updates inside the app.** Settings → About checks GitHub for new releases and hands the new IPA to SideStore. SideStore re-signs the app every 7 days on the device; no computer is needed after setup.
@@ -104,35 +110,20 @@ Orfeo is distributed as a pre-built, unsigned `.ipa`. You install it with [SideS
 
 ### Orfeo: music and movies
 
-- **The intro film.** On the first launch of 1.0, a 94-second film introduces both halves. When the end card settles, the frame curls up like a page, with the app already live underneath, and the soundtrack fades out under the curl. A Liquid Glass **Skip** takes the same path from any frame. Replay it from **Settings → Orfeo**. It respects the silent switch and Reduce Motion.
+- **The intro film.** On first launch a short film introduces both halves. When the end card settles, the frame curls up like a page, with the app already live underneath. A Liquid Glass **Skip** takes the same path from any frame. Replay it from **Settings → Streamora**. It respects the silent switch and doesn't start on its own with Reduce Motion.
 - **Shake to switch.** A Liquid Glass prompt asks "Switch to Streamora?". Shake again or tap **Switch** to confirm. A countdown ring dismisses the prompt if you change your mind. The switch itself is a page curl between the two sides.
 - **Nothing reloads.** Streamora runs in its own window above Orfeo and is only shown or hidden. A half-watched episode and a half-scrolled album both stay exactly where they were.
 - **One lock screen.** Starting a movie pauses the music, and the lock screen and remote controls follow whichever side has focus.
 - **Intermission.** The music picks up where it stopped when the movie ends or when you switch back.
-- **Streamora's full feature set**, including the **native VLC player** (MKV, HEVC, multiple audio and subtitle tracks, AirPlay), Google Drive sync, profiles, Trakt and the hand-drawn interface. It reaches the web app through the same plugin interface as the standalone Streamora app.
+- **Streamora's full feature set**, including the **native VLC player** (MKV, HEVC, multiple audio and subtitle tracks, AirPlay), Google Drive sync, profiles and Trakt. It reaches the web app through the same plugin interface as the standalone Streamora app.
 - **Shortcuts and quick actions:** "Open Streamora", "Open Orfeo" and "Switch Orfeo Side" in Shortcuts and Siri, plus a Streamora action on the Home Screen icon.
-- **Settings → Orfeo · Streamora** controls the following:
-  - shake to switch
-  - Ask Before Switching
-  - reopening the last side at launch
-  - Intermission
-  - reloading Streamora
-  - signing Streamora out on this device
+- **Settings → Streamora** controls shake to switch, asking before switching, reopening the last side at launch, Intermission, reloading Streamora and signing Streamora out on this device.
 
 ### Your library, offline-first
 
 - **Instant everywhere.** Every screen reads a local SQLite mirror ([GRDB 7](https://github.com/groue/GRDB.swift)), so lists appear at once and work without a connection. Sync writes only the rows that changed and also runs in the background (`BGAppRefreshTask`).
 - **Full-text search** uses SQLite FTS5 with diacritic folding, which works well for Arabic and Latin scripts. It has scopes (Top, Artists, Albums, Songs, Playlists), recent searches and a genre Browse grid.
-- **Home** has these shelves:
-  - Top Picks
-  - Continue Listening
-  - Listen Again
-  - On This Day
-  - Rediscover
-  - New Artists
-  - genre shelves
-  - Recently Played and Recently Added
-  - Frequently Played and Random
+- **Home** shelves include Top Picks, Up Next, Continue Listening, Recently Played, Listen Again, Recently Added, On This Day, Rediscover, Most Played, New Artists, genre shelves, Favorite Albums, Random and Playlists. Choose and order them in **Settings → Customize → Home Layout**.
 - **Library** has a Library Hub you can reorder, plus:
   - artists with an A–Z index
   - albums as a grid or a list, with pinned letter headers and many sort orders
@@ -152,20 +143,22 @@ Orfeo is distributed as a pre-built, unsigned `.ipa`. You install it with [SideS
   - **Download Most Played This Week** in one tap.
   - A cellular toggle and a storage breakdown.
   - Played streams are cached on disk up to a quota you choose, and upcoming songs are saved ahead.
+- **Offline mode**, automatic when your server is out of reach, or switched by hand.
 - **Multi-select, swipe actions and drag and drop:** drop songs and albums onto the queue, a playlist or the mini player on iPad. Queue removals can be undone.
 
 ### YouTube Music
 
 - **One search, two sources.** Switch Search between **Library** and **YouTube Music** to find songs, videos, albums, artists and playlists, each with a full page. **Discover** adds a browse feed and Moods & Genres.
-- **Plays on the phone.** Songs stream straight from YouTube Music (AAC). They join the same queue as your Navidrome songs and get crossfade, the stream cache, the lock screen and CarPlay. YouTube songs show **In Library** badges when you already own them.
+- **Plays on the phone.** Songs stream straight from YouTube as AAC, in the same queue as your Navidrome songs, with the lock screen and CarPlay. They don't crossfade or AutoMix. Orfeo asks for YouTube's **HLS audio** first, so long recordings (a ten-hour recitation, for example) start quickly, and live streams play. A direct audio link is only the fallback. Recordings with several languages play the original one. YouTube songs show **In Library** badges when you already own them.
+- **A way out when a song won't start.** If a recording fails, or buffers for four seconds, **YouTube player** in Now Playing opens the same recording with YouTube's own controls while your Orfeo queue stays paused.
 - **Radio and lyrics.** Start Station plays YouTube Music's own radio for a song. Lyrics are time-synced from [LRCLIB](https://lrclib.net) when available; otherwise the app shows YouTube Music's lyrics.
-- **Add to Navidrome.** One tap (or **Add All** for an album or playlist) downloads the song on your server. The server tags it with YouTube Music's metadata, files it under `YouTube/<Artist>/<Album>` and starts a scan. Queued YouTube songs switch to the library copy as soon as it arrives.
-- **Fixes itself when YouTube changes.** The app never hard-codes a YouTube client version. At launch, and again after any playback failure, it merges three live sources:
+- **Add to Navidrome.** One tap (or **Add All** for an album or playlist) downloads the song on your server. The server tags it with YouTube Music's metadata, files it under `YouTube/<Artist>/<Album>` and starts a scan. Queued YouTube songs switch to the library copy as soon as it arrives. This needs the AutoMix service and a Navidrome admin account.
+- **Fixes without an app update.** The YouTube client settings are refreshed in the background, and again after a playback failure, from three live sources:
   1. your AutoMix server's client table, taken from [yt-dlp](https://github.com/yt-dlp/yt-dlp)'s `INNERTUBE_CLIENTS` (the server updates yt-dlp daily, and right away after a failed extraction);
   2. [BitChord](https://github.com/kushagrasinghx/BitChord)'s player client list (only newer versions are used);
-  3. [`config/youtube.json`](config/youtube.json) in this repo, which holds a kill switch, a message, the client order and pinned overrides, and is applied last.
+  3. [`config/youtube.json`](config/youtube.json) in this repo, which holds a kill switch, a message, the player client order (currently only `visionos`) and pinned overrides, and is applied last.
 
-  If YouTube blocks every on-device client, playback falls back to the AutoMix server, which streams the audio through yt-dlp.
+  If no client on the phone can play a song, the app uses the AutoMix server, which streams the audio through yt-dlp.
 
 ### AutoMix
 
@@ -178,6 +171,7 @@ Apple Music-style **beat-matched transitions**, planned on your server and playe
   - **gapless** playback, for continuous albums.
 - Tempo changes run on a twin deck with a 120 ms crossover, so a song never cuts out when it speeds up or slows down.
 - **Transition preview** in the queue: a timeline of both songs with a live playhead, and a button to hear the real transition. Plans are stored ahead, so AutoMix also works offline with downloaded songs.
+- **Play Albums as Recorded** keeps an album's own transitions when you play it in order. YouTube songs never mix.
 - An **AutoMix Showcase** playlist on your server keeps itself up to date so that every song blends into the next.
 
 ### Player
@@ -188,10 +182,11 @@ Apple Music-style **beat-matched transitions**, planned on your server and playe
   - a **10-band equalizer** with presets
   - playback speed and crossfade
   - a sleep timer that fades out or stops at the end of the song
+  - **Autoplay**, which keeps music going when the queue ends
   - AirPlay
 - **Full-screen player:**
   - a zoom transition from the glass mini player
-  - a mesh background taken from the artwork's palette
+  - a background taken from the artwork's colors
   - marquee titles that open the album or artist
   - a heart and a 5-star rating
   - fine scrubbing and a volume bar
@@ -201,35 +196,38 @@ Apple Music-style **beat-matched transitions**, planned on your server and playe
   - hold play for a sleep timer
   - hold next or previous to skip 30 s
   - hold the title to copy it
+- **Living background:** soft colors from the playing cover move behind the whole app, not only the player. Choose the intensity, speed and screens in **Settings → Background**. It stays still while music is paused, in Low Power Mode and with Reduce Motion.
 - **Lyrics:** time-synced karaoke with tap-to-seek, a sync adjuster and tap-to-sync. Hold a line to copy it or share a lyric card.
 - **Queue:** drag to reorder, swipe to delete, Play Next and Add to Queue. The play queue is synced with the server, and long tracks resume where you stopped.
 
 ### Animated artwork
 
 - Apple Music animated covers from [artwork.m8tec.top](https://artwork.m8tec.top/): square on iPad, and full-bleed tall (3:4) on iPhone.
+- **Generated artwork** for albums that have none: moving covers made by the [artwork factory](server/orfeo-artwork) on your own server.
 - **Lock screen and Now Playing** animation uses iOS 26's `MPMediaItemAnimatedArtwork` (1:1 and 3:4).
 - Animated WebP and GIF covers on your server are converted on the device into looping H.264 videos. Large downloads wait for unmetered Wi-Fi.
 
 ### Song recognition
 
 - Identify what's playing around you, from the app, from **Control Center** or from Siri. The app doesn't need to come to the front. The phone records a short clip, and your AutoMix server identifies it through Shazam.
+- **Listen to This Device** identifies the audio another app is playing, using iOS screen broadcast. It also works on headphones.
 - The **Dynamic Island** and a Live Activity show the listening state and the match.
 - A match opens a drop-down banner with the song from **your library** if you have it, or plays it from YouTube Music in one tap. History offers Play, Play Next, Add to Queue, Add to Library and Share.
 
 ### Knight, the AI music assistant
 
-- A chat tab powered by your own [Hermes](https://github.com/NousResearch/hermes-agent) agent server. Ask for music in plain language, by voice or text, to queue songs, build playlists or explore your library.
+- A chat tab powered by your own agent server: a [Hermes](https://github.com/NousResearch/hermes-agent) agent, or [`orfeo-brain`](server/orfeo-brain), which speaks the same API. Ask for music in plain language, by voice or text, to queue songs, build playlists or explore your library.
 - When Knight imports music to your server, the app waits until the songs reach your library and then offers to play them. A live progress pill shows what Knight is doing.
 - **Ask Knight** buttons appear across the app. Chat history is saved, and runs continue while you are in other apps.
 
 ### Make it yours
 
 - **Looks:** a gallery of looks with live preview, an accent color, vinyl or circle artwork, a beat pulse, lyrics and Home layout options, and automatic day and night looks.
-- **App icons:** 25 icons in **Customize → Icons**, including twelve Orfeo icons and the original Knight Red.
+- **App icons:** 24 icons in **Customize → App Icon**, plus two more that you unlock.
 - **Shake action:** switch Orfeo, skip the song, shuffle the library or try a surprise look.
 
 <p align="center">
-  <img src="docs/icons.png" width="88%" alt="Orfeo app icons: Orfeo, Knight Red, Split Screen, Film Mane, Vinyl & Reel, Premiere, Film Note, Cozy Reel, Monogram, Admit One, Reel Eye, Balance" />
+  <img src="docs/icons.png" width="88%" alt="24 of Orfeo's app icons" />
 </p>
 
 ### Everywhere on iOS
@@ -240,6 +238,7 @@ Apple Music-style **beat-matched transitions**, planned on your server and playe
   - Lock Screen widgets
   - a Kick Live widget
   - **Control Center** controls: Play/Pause, Love, Shuffle Library and Recognize Music
+- **Live Activities and notifications** for song recognition, download progress, imports and Knight's replies.
 - **Siri and Shortcuts** through App Intents, including hands-free requests in the car. **Home Screen quick actions:** Resume, Streamora, Shuffle Favorites, Recognize Song and Downloads.
 - **Spotlight** indexes albums, artists and playlists. `knightmusic://` deep links open them directly, and a copied YouTube link offers to open in the app.
 - **iPad:**
@@ -261,7 +260,8 @@ Apple Music-style **beat-matched transitions**, planned on your server and playe
 | Device | iPhone or iPad on **iOS / iPadOS 26.0** or later |
 | Music server | **Navidrome**, or any server implementing the OpenSubsonic / Subsonic API |
 | Optional | The **AutoMix service** on the Navidrome host. It provides AutoMix, song recognition, Add to Navidrome, song-info editing, duplicate cleanup and the YouTube fallback. Library browsing, streaming and YouTube Music search and playback work without it. |
-| Optional | A [Hermes](https://github.com/NousResearch/hermes-agent) server for the Knight assistant |
+| Optional | A [Hermes](https://github.com/NousResearch/hermes-agent) or `orfeo-brain` server for the Knight assistant |
+| Optional | The artwork factory for generated animated covers |
 | Optional | A Google account (Drive) and a TorBox account for Streamora |
 
 ## AutoMix server (optional)
@@ -281,7 +281,7 @@ To install or update it on the Navidrome host:
 server/automix/deploy/install.sh
 ```
 
-The script creates a virtualenv in `~/automix` and installs the `knight-automix` systemd unit, which runs at low CPU and IO priority. It serves the API at `/automix/v1` on your Tailscale Funnel host and on the LAN at port 4534.
+The script creates a virtualenv in `~/automix` and installs the `orfeo-automix` systemd unit; analysis runs at low CPU priority. It serves the API at `/automix/v1` on your Tailscale Funnel host and on the LAN at port 4534. It is written for the author's host (user `knight`), so check the paths in `server/automix/deploy/` first.
 
 Mixing is tuned in `planner.py`, and changes ship without an app release. See [server/automix/README.md](server/automix/README.md) for the analysis pipeline and the full API.
 
@@ -295,15 +295,25 @@ Mixing is tuned in `planner.py`, and changes ship without an app release. See [s
 | `GET /automix/v1/yt/audio/<videoId>` | audio fallback through yt-dlp, with byte ranges |
 | `POST /automix/v1/yt/import` · `GET /automix/v1/yt/import/<videoId>` | Add to Navidrome, and its progress |
 
+### The other server parts
+
+| Folder | What it is |
+|---|---|
+| [`server/orfeo-artwork`](server/orfeo-artwork) | the factory that makes animated covers (Node) |
+| [`server/orfeo-brain`](server/orfeo-brain) | the Knight assistant's backend (Python) |
+| [`server/cloud`](server/cloud) | a Docker Compose stack that runs Navidrome, AutoMix, the artwork factory and a web dashboard behind Caddy; copy `.env.example` to `.env` and set your own domains and secrets |
+| [`server/always-on`](server/always-on) | a watchdog for a home server: keeps Wi-Fi, Tailscale Funnel and the music services up |
+
 ## Architecture
 
-Orfeo is a single SwiftUI app target with a widget extension. Orfeo is split into decoupled core services, a local database mirror, and a SwiftUI presentation layer. Streamora is hosted in its own window and talks to native code over a small bridge.
+Orfeo is one SwiftUI app with two extensions: widgets, and a broadcast extension for Listen to This Device. It is split into core services, a local database mirror and a SwiftUI presentation layer. Streamora is hosted in its own window and talks to native code over a small bridge.
 
 ```mermaid
 flowchart TD
     subgraph Remote["Remote"]
         Navidrome["Navidrome / OpenSubsonic"]
         AutoMixSrv["AutoMix service (plans, yt-dlp)"]
+        ArtworkSrv["Artwork factory"]
         YTM["YouTube Music (InnerTube)"]
         StreamoraWeb["Streamora web app"]
     end
@@ -339,6 +349,7 @@ flowchart TD
     AutoMixSrv --> Engine
     YTM --> YouTube --> Engine
     AutoMixSrv -. "client table / fallback" .-> YouTube
+    ArtworkSrv -. "generated covers" .-> Artwork
     Engine --> NowPlaying
     Artwork --> NowPlaying
     Shell --> Engine
@@ -355,10 +366,9 @@ flowchart TD
 
 - **Offline-first.** Views observe the database through `LiveQuery`, an `@Observable` wrapper around GRDB's `ValueObservation`. Screens render from local SQLite immediately. The network only feeds the mirror (`SyncEngine`) or carries out actions such as starring, rating and editing playlists, which are applied to the database optimistically.
 - **One audio pipeline.** `PlayerEngine` picks each song's source in priority order: local download, then stream cache, then live server stream. AutoMix adds a second deck with host-time-synced starts and an `MTAudioProcessingTap` for gain and filters.
-- **YouTube Music in memory only.** These songs have `yt:<videoId>` ids and never enter the library database. AVPlayer reads them through a `kmyt://` `AVAssetResourceLoaderDelegate`, which does three things:
-  - resolves a stream with InnerTube player clients;
-  - reads it in ranged chunks;
-  - gets a fresh URL if the old one expires partway through a song.
+- **YouTube songs stay out of the library.** They have `yt:<videoId>` ids and never enter the library database. AVPlayer opens them with a `kmyt://` URL handled by `YouTubeResourceLoader`, which resolves a stream with InnerTube player clients:
+  - for HLS audio (the normal case), it redirects AVPlayer to the audio playlist, and AVPlayer loads it itself;
+  - for a direct file (the fallback) or the server's stream, it reads ranged chunks and gets a fresh URL if the old one expires.
 - **Streamora windows.** Three windows make up Orfeo:
 
   | Window | Level | Role |
@@ -380,24 +390,26 @@ flowchart TD
 
 ```text
 Orfeo/
-  App/            OrfeoApp, AppModel (root @Observable), AppActionRouter, DebugLaunch (screenshot mode)
-  Core/API        Models, SubsonicClient (actor), accounts, Keychain, AddressResolver
-  Core/Library    LibraryDatabase (GRDB + migrations + FTS5), SyncEngine, LibraryRepository
-  Core/Playback   PlayerEngine (+AutoMix decks), PlayQueue, NowPlayingCenter, RemoteCommands, Scrobbler, StreamCache, SleepTimer
-  Core/AutoMix    AutoMixPlan, AutoMixClient, MixTap
-  Core/YouTube    InnerTube client, kmyt:// resource loader, live client table
-  Core/…          Artwork, Downloads, Recognition, Hermes, Discord, Backup, Customization, Support
-  Duet/            DuetCoordinator, DuetHUD, DuetMedia, DuetSettings
-  UI/Intro/       IntroFilm (first-launch film window), IntroFilmController (page-curl handoff)
-  Streamora/      StreamoraStageController, StreamoraBridge(+Script), VlcEngine, StreamoraPlayerViewController
-  Intents/        App Intents, Shortcuts, Siri
-  CarPlay/        CarPlay scene
-  UI/             DesignSystem, Shell, Home, Search, Library, Detail, Player, YouTube, Recognition, Knight, Settings, Onboarding
-OrfeoWidgets/   Now Playing, Recently Played, Favorites, Lock Screen, Control Center, recognition Live Activity, Kick Live
-server/automix/       AutoMix service (Python): analysis, planner, YouTube endpoints, deploy scripts
-config/youtube.json   remote YouTube client overrides and kill switch
-scripts/              screens.sh (CI screenshots), fetch-vlckit.sh, fetch-intro.sh (CI dependencies)
-promo/duet/           the intro film (HyperFrames source; rendered and encoded in GitHub Actions)
+  App/              OrfeoApp, AppModel (root @Observable), AppActionRouter, DebugLaunch (screenshot mode)
+  Core/API          Models, SubsonicClient (actor), accounts, Keychain, AddressResolver
+  Core/Library      LibraryDatabase (GRDB + migrations + FTS5), SyncEngine, LibraryRepository
+  Core/Playback     PlayerEngine (+AutoMix decks), queue, Now Playing, remote commands, stream cache, watchdog
+  Core/AutoMix      AutoMixPlan, AutoMixClient, MixTap
+  Core/YouTube      InnerTube client, HLS selection, kmyt:// resource loader, live client table, import
+  Core/…            Artwork, Backup, Customization, Discord, Downloads, Hermes, Notifications, Recognition, Support, Theme
+  Duet/             DuetCoordinator, DuetHUD, DuetMedia, DuetSettings (music ↔ Streamora)
+  Streamora/        StreamoraStageController, StreamoraBridge (+Script), VlcEngine, StreamoraPlayerViewController
+  Intents/          App Intents, Shortcuts, Siri
+  CarPlay/          CarPlay scene
+  UI/               Background, DesignSystem, Shell, Home, Search, Library, Detail, Player, YouTube,
+                    Recognition, Knight, Settings, Onboarding, Intro, Interaction
+OrfeoWidgets/       widgets, Control Center, Live Activities (Shared/ also compiles into the app)
+KickLiveWidget/     Kick live-status widget
+OrfeoBroadcast/     broadcast upload extension (Listen to This Device)
+OrfeoUITests/       UI audit tests (CI only)
+server/             automix, orfeo-artwork, orfeo-brain, cloud, always-on
+config/youtube.json remote YouTube client overrides and kill switch
+scripts/            CI screenshots, dependency fetching, release source, tests/
 ```
 
 ### Dependencies
@@ -423,37 +435,39 @@ open Orfeo.xcodeproj
 
 ### Continuous integration
 
-Development happens on Linux, so GitHub Actions ([`ios.yml`](.github/workflows/ios.yml), `macos-26` runner) is the compiler:
+There is no Mac in development, so GitHub Actions (`macos-26` runners) is the compiler. Pushes that only change Markdown or `server/` don't run the app workflows.
 
-- **Every push** builds against the iOS simulator SDK. MobileVLCKit is fetched once, checked against a SHA-256 checksum, and then cached. The intro film is fetched from the `intro-assets` release. Tag builds fail without it; branch builds go on without it.
-- **Screenshots.** Put `[shots]` in a commit message, or `[shots:home,player,duet]` to capture only some screens. CI boots iPhone and iPad simulators, sets the clock to 9:41, and runs the app in demo mode (`-KMDemo YES -KMScreen <name>`) against the public Navidrome demo server. Every screen is uploaded as the `screens` artifact.
+- [`ios.yml`](.github/workflows/ios.yml) builds **every push** against the iOS simulator SDK. MobileVLCKit is fetched once, checked against a SHA-256 checksum, and then cached. The intro film is fetched from the `intro-assets` release; tag builds fail without it, and branch builds go on without it.
+- **Screenshots.** Put `[shots]` in a commit message, or `[shots:home,player,duet]` to capture only some screens (iPhone only, in dark and light). You can also run the workflow by hand with **screens** on. CI sets the simulator clock to 9:41, runs the app in demo mode (`-KMDemo YES -KMScreen <name>`) against the public Navidrome demo server, and uploads the `screens` artifact. Release builds take no screenshots.
+- [`playback-tests.yml`](.github/workflows/playback-tests.yml) runs when playback or YouTube code changes: the loader and queue-recovery probes on Linux, and the real `AVPlayer` on macOS. The probes are in [`scripts/tests`](scripts/tests).
+- [`ui-audit.yml`](.github/workflows/ui-audit.yml) runs on demand (`[audit]` or `[audit-quick]` in a commit message, or by hand): screenshot, rotation and crawl passes on several simulators.
 
 ## Releasing
 
 Pushing a `v*` tag builds a release:
 
 ```bash
-git tag v1.0.0 && git push origin main v1.0.0
+git tag vX.Y.Z && git push origin main vX.Y.Z
 ```
 
 1. CI archives for generic iOS hardware, with the version taken from the tag.
 2. It packages an unsigned `Orfeo.ipa`.
-3. It publishes a GitHub Release, using the tagged commit message as the release notes.
-4. It updates the SideStore source (`apps.json`) attached to the release.
+3. It writes the SideStore source (`apps.json`) from the built app.
+4. It publishes a GitHub Release with both files, using the tagged commit message as the release notes.
 
 The in-app updater in Settings → About reads the same release.
 
 ## Privacy
 
-- **No analytics and no tracking.** The app talks only to the servers you configure, to YouTube Music, LRCLIB and artwork.m8tec.top for music, and to Streamora's own services for movies. Song recognition clips go to your AutoMix server, which forwards them to Shazam.
+- **No analytics and no tracking.** The app talks to the servers you configure; to YouTube, LRCLIB and artwork.m8tec.top for music; to GitHub for update checks and YouTube settings; and to Streamora's own services for movies. Discord and Kick are contacted only if you use those features. Song recognition clips go to your AutoMix server, which forwards them to Shazam.
 - **Passwords** are kept in the iOS Keychain. Backups go to **your own** Navidrome account.
-- **Streamora** keeps its data in your Google Drive (`drive.file` scope). **Settings → Orfeo · Streamora → Sign Out of Streamora** clears it from this device only.
+- **Streamora** keeps its data in your Google Drive (`drive.file` scope). **Settings → Streamora → Sign Out of Streamora** clears it from this device only.
 
 ## Roadmap
 
 - **YouTube Music library sync:** liked songs and your YouTube Music playlists (needs sign-in).
 - **CarPlay for sideloaded builds**, if Apple ever allows the `carplay-audio` entitlement on free accounts.
-- **Desktop app:** an Electron port is in progress on the `desktop/foundation` branch.
+- **Desktop app:** an Electron port was started on the `desktop/foundation` branch.
 
 ## Acknowledgements
 

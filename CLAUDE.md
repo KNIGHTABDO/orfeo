@@ -5,12 +5,12 @@ real Liquid Glass, dark, red accent `#FA2D48`. Visual reference = the latest CI 
 against the real server: no mockups, fake data, placeholders or "coming soon".**
 
 Read `docs/CLAUDE-full-reference.md` when you need: the full module map, cross-module API contracts,
-Orfeo/Streamora bridge details, AutoMix, the visual spec, or the animated artwork pipeline.
+Orfeo/Streamora bridge details, YouTube playback, AutoMix, the visual spec, or the animated artwork pipeline.
 
 ## Hard constraints
-- **No Mac.** Linux only; GitHub Actions (`.github/workflows/ios.yml`, macos-26) is the compiler. iOS 26.0+, iPhone + iPad, Swift 5 mode.
+- **No Mac.** GitHub Actions (`.github/workflows/ios.yml`, macos-26) is the compiler. iOS 26.0+, iPhone + iPad, Swift 5 mode.
 - XcodeGen (`project.yml`); never commit `*.xcodeproj`. SPM deps: GRDB 7, Nuke 12 / NukeUI only.
-- Unsigned IPA via SideStore: no iCloud, App Groups, push or other paid entitlements.
+- Unsigned IPA via SideStore: no iCloud, push or other paid entitlements (the App Group for the extensions is the one exception).
 - MobileVLCKit is fetched in CI (`scripts/fetch-vlckit.sh`); never download it on the laptop.
 
 ## Verify every change through CI

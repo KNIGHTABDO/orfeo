@@ -26,6 +26,11 @@ Runs next to Navidrome and gives Orfeo Apple-Music-style AutoMix: beat-matched t
 | `POST plans` `{"pairs": [[a, b], ...]}` | up to 50 plans at once (the app prefetches the queue) |
 | `GET analysis/<songId>` | raw analysis |
 | `POST recognize` (WAV body, max 2 MB) | identifies a clip via Shazam's unofficial web API (`automix/recognize.py`): `{"match": false}` or title, artist, album, artwork; 502 when the lookup itself fails |
+| `GET showcase` · `matches` | the AutoMix Showcase playlist, and songs that beat-match the current one |
+| `GET yt/clients` · `yt/audio/<videoId>` | yt-dlp's InnerTube client table, and the YouTube audio fallback (byte ranges) |
+| `POST yt/import` · `GET yt/import/<videoId>` | Add to Navidrome (admin accounts only), and its progress |
+| `POST songs/<id>/tags` · `songs/<id>/trash` | edit song info, move a duplicate to the trash |
+| `POST playlists/<id>/edit` · `playlists/<id>/trash` | edit or remove a playlist |
 
 Reachable at `https://<tailnet host>/automix/...` (Tailscale Funnel path, see `deploy/install.sh`) and on the LAN at
 `http://<host>:4534/automix/...`.
@@ -36,8 +41,13 @@ Reachable at `https://<tailnet host>/automix/...` (Tailscale Funnel path, see `d
 server/automix/deploy/install.sh
 ```
 
-Creates `~/automix/.venv`, copies the code to `~/automix/app`, installs the `orfeo-automix` systemd unit (low CPU and
-IO priority) and the Funnel path.
+Creates `~/automix/.venv`, copies the code to `~/automix/app`, installs the `orfeo-automix` systemd unit and the
+Funnel path. Analysis runs at low CPU priority. The unit file and the script assume the author's host (user `knight`); adjust the paths for yours.
+It can also run as a container: `server/cloud/docker-compose.yml`.
+
+A large backlog can be analysed on a free GPU instead of the server's CPU: `colab_worker.py` (Colab) and
+`kaggle_automix.py` (Kaggle) pull songs through a secret batch link (`/automix/v1/batch/<token>`) and post the
+results back.
 
 ## Checking quality
 

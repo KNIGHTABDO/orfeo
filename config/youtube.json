@@ -2,7 +2,7 @@
   "schema": 1,
   "disabled": false,
   "message": null,
-  "playerOrder": ["visionos", "android_vr", "tv"],
+  "playerOrder": ["visionos"],
   "searchParams": {},
   "clients": {}
 }

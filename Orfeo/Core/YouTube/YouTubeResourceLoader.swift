@@ -19,6 +19,8 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
     private var failedReadAhead = Set<Int64>()
     private var reads: [ClosedRange<Int64>: Task<Void, Never>] = [:]
     private var blocks: [Block] = []
+    /// HLS audio: the playlist to hand out. AVPlayer loads its https segments without this delegate.
+    private var playlist: Data?
     private var stream: YTStream? {
         didSet { timingLock.withLock { activeStream = stream } }
     }
@@ -72,7 +74,7 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
             return true
         }
         requests[ObjectIdentifier(request)] = request
-        if stream != nil { drain() }
+        if let stream, !stream.playlist || playlist != nil { drain() }
         else if opening == nil { open() }
         return true
     }
@@ -108,7 +110,17 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                 } else {
                     stream = try await YouTubeMusic.shared.stream(videoId: videoId)
                 }
-                let head = await YouTubeMusic.shared.head(videoId: videoId, url: stream.url)
+                var head = await YouTubeMusic.shared.head(videoId: videoId, url: stream.url)
+                if stream.playlist, head == nil {
+                    do { head = try await YouTubeHLS.playlist(stream) }
+                    catch {
+                        if !Task.isCancelled, !Self.isCancellation(error) {
+                            await YouTubeMusic.shared.invalidate(videoId: videoId, matchingURL: stream.url)
+                        }
+                        throw error
+                    }
+                }
+                let opened = head
                 try Task.checkCancellation()
                 self?.queue.async { [weak self] in
                     guard let self, self.generation == generation else { return }
@@ -118,8 +130,13 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                         self.usingServer = stream.client == "server"
                         self.opened = true
                     }
-                    self.length = head?.total ?? stream.contentLength ?? 0
-                    if let head, !head.data.isEmpty {
+                    if stream.playlist {
+                        self.playlist = opened?.data
+                        self.drain()
+                        return
+                    }
+                    self.length = opened?.total ?? stream.contentLength ?? 0
+                    if let head = opened, !head.data.isEmpty {
                         self.entityTag = head.entityTag
                         self.blocks = [Block(range: 0...(Int64(head.data.count) - 1), data: head.data)]
                     }
@@ -138,6 +155,10 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
 
     private func drain() {
         guard let stream, !requests.isEmpty else { return }
+        if stream.playlist {
+            servePlaylist()
+            return
+        }
         if length <= 0 {
             read(0...((64 << 10) - 1), from: stream)
             return
@@ -192,6 +213,33 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
         for offset in demand {
             schedule(at: offset, from: stream)
         }
+    }
+
+    private func servePlaylist() {
+        guard let playlist else { return }
+        var served = false
+        for (key, request) in Array(requests) {
+            requests[key] = nil
+            if let info = request.contentInformationRequest {
+                info.contentType = YouTubeHLS.contentType
+                info.contentLength = Int64(playlist.count)
+                info.isByteRangeAccessSupported = false
+            }
+            if let target = request.dataRequest {
+                let start = Int(min(max(target.currentOffset, 0), Int64(playlist.count)))
+                let stop = target.requestsAllDataToEndOfResource
+                    ? playlist.count : min(playlist.count, max(start, Int(target.requestedOffset) + target.requestedLength))
+                if start < stop { target.respond(with: playlist.subdata(in: start..<stop)) }
+                served = served || stop == playlist.count
+            }
+            request.finishLoading()
+        }
+        if !delivered {
+            delivered = true
+            timingLock.withLock { firstResponse = ProcessInfo.processInfo.systemUptime }
+        }
+        // A live playlist lists only the latest segments: AVPlayer asks again and must get a fresh copy.
+        if served, YouTubeHLS.isLive(playlist) { self.playlist = nil }
     }
 
     private func schedule(at offset: Int64, from stream: YTStream) {

@@ -99,7 +99,8 @@ struct YouTubeConfig: Codable, Sendable {
                 name: "WEB_REMIX", version: "1.20260707.12.00", id: 67,
                 userAgent: webUserAgent, host: "music.youtube.com"),
         ],
-        playerOrder: ["visionos", "android_vr", "tv"],
+        // android_vr links stop after 1 MiB and tv is refused outright (checked 2026-12-22).
+        playerOrder: ["visionos"],
         musicClient: "web_music",
         searchParams: [
             "songs": "EgWKAQIIAWoKEAkQBRAKEAMQBA==",

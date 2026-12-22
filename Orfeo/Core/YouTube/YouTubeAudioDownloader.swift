@@ -45,6 +45,8 @@ enum YouTubeAudioDownloader {
 
     private static func fetch(_ stream: YTStream, to tmp: URL,
                               progress: @escaping @Sendable (Double) -> Void) async throws {
+        // A playlist isn't a file; the caller falls back to the server's copy.
+        guard !stream.playlist else { throw YouTubeError.unsupportedRangeResponse }
         guard let length = stream.contentLength, length > 0 else {
             try await fetchFile(stream, to: tmp)
             progress(1)

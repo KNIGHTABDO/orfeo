@@ -17,6 +17,7 @@ music = (root / "Orfeo/Core/YouTube/YouTubeMusic.swift").read_text()
 models = music[music.index("enum YouTubeError:"):music.index("/// YouTube Music over InnerTube:")]
 methods = loader.replace("import AVFoundation", "")
 transfer = (root / "Orfeo/Core/YouTube/YouTubeRangeTransfer.swift").read_text()
+hls = (root / "Orfeo/Core/YouTube/YouTubeHLS.swift").read_text()
 expected = b"0123456789abcdef"
 requests = []
 with tempfile.TemporaryDirectory() as folder:
@@ -205,7 +206,7 @@ try:
     with tempfile.TemporaryDirectory(prefix="km-loader-probe-") as temp:
         source = Path(temp) / "Probe.swift"
         binary = Path(temp) / "probe"
-        source.write_text(stubs + models + transfer + methods + main)
+        source.write_text(stubs + models + hls + transfer + methods + main)
         build = subprocess.run(["swiftc", "-parse-as-library", str(source), "-o", str(binary)],
                                capture_output=True, text=True, timeout=120)
         if build.returncode:

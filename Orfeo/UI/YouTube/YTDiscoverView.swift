@@ -85,6 +85,7 @@ struct YTDiscoverView: View {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(Theme.label)
                 }
+                .accessibilityLabel("Search YouTube Music")
             }
         }
         .refreshable {
@@ -121,12 +122,13 @@ struct YTDiscoverView: View {
                                         .matchedGeometryEffect(id: "scope_selected", in: scopeChipSpace)
                                 } else {
                                     Capsule()
-                                        .fill(Color.white.opacity(0.1))
+                                        .fill(Theme.label.opacity(0.1))
                                 }
                             }
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
             .padding(.horizontal, Theme.margin)
@@ -157,7 +159,7 @@ struct YTDiscoverView: View {
                             .frame(height: 28)
                             .background {
                                 Capsule()
-                                    .fill(selected ? Theme.accent.opacity(0.18) : Color.white.opacity(0.06))
+                                    .fill(selected ? Theme.accent.opacity(0.18) : Theme.label.opacity(0.06))
                             }
                             .overlay {
                                 if selected {
@@ -168,6 +170,7 @@ struct YTDiscoverView: View {
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
             .padding(.horizontal, Theme.margin)

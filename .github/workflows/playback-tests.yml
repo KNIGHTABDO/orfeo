@@ -1,0 +1,42 @@
+# Playback regression tests: the YouTube loader and queue recovery on Linux, and the real AVPlayer on macOS.
+name: Playback tests
+
+on:
+  push:
+    branches: ['**']
+    paths: ['Orfeo/Core/YouTube/**', 'Orfeo/Core/Playback/**', 'scripts/tests/**', '.github/workflows/playback-tests.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: playback-tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container: swift:6.1
+    strategy:
+      fail-fast: false
+      matrix:
+        probe: [youtube_loader_probe, playback_recovery_probe]
+    steps:
+      - uses: actions/checkout@v4
+      - run: apt-get update -qq && apt-get install -y -qq python3 ffmpeg >/dev/null
+      - run: python3 scripts/tests/${{ matrix.probe }}.py
+
+  avplayer:
+    runs-on: macos-26
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [loopback, live]
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.mode == 'loopback'
+        run: which ffmpeg || HOMEBREW_NO_AUTO_UPDATE=1 brew install -q ffmpeg >/dev/null
+      - run: python3 scripts/tests/youtube_avplayer_probe.py --${{ matrix.mode }}

@@ -52,6 +52,8 @@ struct YTStream: Sendable {
     /// YouTube's media servers cap one request; bigger reads are split into ranges of this size.
     var chunkSize: Int64
     var itag: Int? = nil
+    /// `url` is an HLS audio playlist, not a file that can be read in ranges.
+    var playlist = false
 
     func request(range: ClosedRange<Int64>?) -> URLRequest {
         // A cold server cache may need to fill before it can serve a range.
@@ -84,7 +86,18 @@ struct YTHead: Sendable {
 /// preferred URL must not discard the other formats in the player response.
 struct VerifiedStream: Sendable {
     let stream: YTStream
-    let head: YTHead
+    /// nil for HLS: AVPlayer loads that itself.
+    let head: YTHead?
+
+    /// In some visitor sessions YouTube serves a direct link only up to here and answers 403 for the rest.
+    private static let enforcedOffset: Int64 = 1 << 20
+
+    /// The first bytes alone don't prove a link plays: also read just past the enforced offset.
+    private static func checkBeyondEnforcedOffset(_ stream: YTStream, total: Int64?) async throws {
+        guard let total, total > enforcedOffset + 2 else { return }
+        let start = min(total - 2, enforcedOffset + (512 << 10))
+        _ = try await YouTubeRangeTransfer.shared.fetch(stream, range: start...(start + 1), strict: true, allowCapped: true)
+    }
 
     static func firstPlayable(_ streams: [YTStream], avoiding failedTag: Int?) async throws -> VerifiedStream {
         var seen = Set<URL>()
@@ -101,6 +114,9 @@ struct VerifiedStream: Sendable {
                 // Don't spend the player's deadline retrying a bad link while another
                 // encoding of this same upload is available.
                 let transfer = YouTubeRangeTransfer.shared
+                let advertised = stream.contentLength
+                let checked = stream
+                async let beyond: Void = checkBeyondEnforcedOffset(checked, total: advertised)
                 let chunk: YouTubeRangeTransfer.Chunk
                 if index + 1 < candidates.count {
                     chunk = try await transfer.fetch(stream, range: 0...32767, strict: true, allowCapped: true)
@@ -109,6 +125,8 @@ struct VerifiedStream: Sendable {
                 }
                 let head = try YTHead.verified(url: stream.url, chunk: chunk)
                 stream.contentLength = head.total
+                try await beyond
+                if advertised == nil { try await checkBeyondEnforcedOffset(stream, total: head.total) }
                 return VerifiedStream(stream: stream, head: head)
             } catch {
                 try Task.checkCancellation()
@@ -154,6 +172,7 @@ actor YouTubeMusic {
     private var store: YouTubeConfigStore { .shared }
     private static let lastGoodClientKey = "youtube.lastGoodClient"
     private var failedFormats: [String: (tag: Int, until: Date)] = [:]
+    private var playlistFailedAt: [String: Date] = [:]
     private static let maxHeads = 8
 
     private init() {
@@ -479,7 +498,7 @@ actor YouTubeMusic {
 
     // MARK: Streams
 
-    /// Only publish direct URLs after the origin has served the first audio range.
+    /// The recording's HLS audio, or a direct link once the origin has served its first range.
     func stream(videoId: String) async throws -> YTStream {
         try Task.checkCancellation()
         if let cached = streams[videoId] {
@@ -535,6 +554,7 @@ actor YouTubeMusic {
     private func trimStreams() {
         let now = Date()
         failedFormats = failedFormats.filter { $0.value.until > now }
+        playlistFailedAt = playlistFailedAt.filter { $0.value > now.addingTimeInterval(-60) }
         let live = streams.filter { $0.value.expires > now }
         let removed = Set(streams.keys).subtracting(
             live.sorted { $0.value.expires > $1.value.expires }.prefix(199).map(\.key))
@@ -559,7 +579,12 @@ actor YouTubeMusic {
     func prepareRetry(videoId: String, failed: YTStream) {
         // A parallel range renewal may already have verified a replacement.
         if let current = streams[videoId], current.url != failed.url { return }
-        if let tag = failed.itag {
+        // An expired link says nothing about its encoding, and one HLS failure is usually the network:
+        // dropping to the smaller rendition right away would cost quality for the rest of a long recording.
+        let now = Date()
+        let firstPlaylistFailure = failed.playlist && (playlistFailedAt[videoId] ?? .distantPast) < now.addingTimeInterval(-60)
+        if failed.playlist { playlistFailedAt[videoId] = now }
+        if let tag = failed.itag, failed.expires > now, !firstPlaylistFailure {
             failedFormats[videoId] = (tag, Date().addingTimeInterval(60))
         }
         invalidate(videoId: videoId, matchingURL: failed.url)
@@ -606,7 +631,10 @@ actor YouTubeMusic {
         } else if refreshed, let stream = await tryClients(videoId, config: await store.config, visitor: sessionVisitor, reasons: &reasons) {
             return stream
         }
-        throw YouTubeError.unavailable(reasons.last ?? "YouTube Music has no playable audio for this song.")
+        // Reasons read "client: reason"; the client only matters in the log.
+        let reason = reasons.last.map { $0.split(separator: ":", maxSplits: 1).last.map(String.init) ?? $0 }
+        throw YouTubeError.unavailable(reason?.trimmingCharacters(in: .whitespaces)
+                                       ?? "YouTube Music has no playable audio for this song.")
     }
 
     func serverStream(videoId: String) async -> YTStream? {
@@ -649,21 +677,27 @@ actor YouTubeMusic {
                     }
                 }
                 var failures: [String] = []
+                var longFile: VerifiedStream?
                 for await candidate in group {
                     switch candidate {
                     case .stream(let stream):
+                        // A long direct file takes minutes to start: give the other clients the chance to offer HLS.
+                        if !stream.stream.playlist, (stream.stream.contentLength ?? 0) > Self.practicalFileLength {
+                            longFile = longFile ?? stream
+                            continue
+                        }
                         group.cancelAll()
                         return (stream, failures)
                     case .failed(let reason):
                         failures.append(reason)
                     }
                 }
-                return (nil, failures)
+                return (longFile, failures)
             }
             reasons.append(contentsOf: winner.1)
             if let winner = winner.0, !Task.isCancelled {
                 lastGoodClient = winner.stream.client
-                storeHead(winner.head, videoId: videoId)
+                if let head = winner.head { storeHead(head, videoId: videoId) }
                 return winner.stream
             }
         }
@@ -676,11 +710,11 @@ actor YouTubeMusic {
         let avoid = (recent?.until ?? .distantPast) > Date() ? recent?.tag : nil
         return try await withThrowingTaskGroup(of: VerifiedStream.self) { group in
             group.addTask {
-                let streams = try await self.player(videoId, key: key, client: client, visitor: visitor)
-                return try await VerifiedStream.firstPlayable(streams, avoiding: avoid)
+                let source = try await self.player(videoId, key: key, client: client, visitor: visitor)
+                return try await self.verify(source, videoId: videoId, key: key, client: client, avoiding: avoid)
             }
             group.addTask {
-                try await Task.sleep(for: .seconds(6))
+                try await Task.sleep(for: .seconds(10))
                 throw URLError(.timedOut)
             }
             defer { group.cancelAll() }
@@ -689,10 +723,46 @@ actor YouTubeMusic {
         }
     }
 
-    private func player(_ videoId: String, key: String, client: YouTubeClientProfile, visitor: String?) async throws -> [YTStream] {
+    /// What one player response offers: the HLS manifest of the recording, and direct AAC files.
+    private struct PlayerSource: Sendable {
+        let direct: [YTStream]
+        let manifest: URL?
+    }
+
+    /// AVPlayer reads a direct file to its end before playing it, so past this size (about 20 minutes) one is a last resort.
+    private static let practicalFileLength: Int64 = 20 << 20
+
+    /// HLS first. A direct file stands in when there is no manifest, or when the HLS audio just failed and the file is small.
+    private func verify(_ source: PlayerSource, videoId: String, key: String, client: YouTubeClientProfile,
+                        avoiding failedTag: Int?) async throws -> VerifiedStream {
+        guard let manifest = source.manifest else {
+            return try await VerifiedStream.firstPlayable(source.direct, avoiding: failedTag)
+        }
+        let small = source.direct.filter { ($0.contentLength ?? .max) <= Self.practicalFileLength }
+        if let failedTag, YouTubeHLS.itags.contains(failedTag), !small.isEmpty {
+            do {
+                return try await VerifiedStream.firstPlayable(small, avoiding: nil)
+            } catch {
+                try Task.checkCancellation()
+                Log.playback.info("YouTube \(videoId): direct audio refused (\(error.localizedDescription)), using HLS")
+            }
+        }
+        do {
+            let userAgent = client.userAgent.isEmpty ? nil : client.userAgent
+            let stream = try await YouTubeHLS.stream(manifest: manifest, client: key, userAgent: userAgent, avoiding: failedTag)
+            return VerifiedStream(stream: stream, head: nil)
+        } catch {
+            try Task.checkCancellation()
+            guard !source.direct.isEmpty else { throw error }
+            Log.playback.info("YouTube \(videoId): no HLS audio (\(error.localizedDescription)), using a direct link")
+            return try await VerifiedStream.firstPlayable(source.direct, avoiding: failedTag)
+        }
+    }
+
+    private func player(_ videoId: String, key: String, client: YouTubeClientProfile, visitor: String?) async throws -> PlayerSource {
         var payload: JSON = ["videoId": videoId, "contentCheckOk": true, "racyCheckOk": true]
         payload["context"] = client.context(visitorData: visitor)
-        let root = try await post("player", payload, client: client, visitor: visitor, timeout: 6)
+        let root = try await post("player", payload, client: client, visitor: visitor, timeout: 8)
         let status = YouTubeParser.dig(root, "playabilityStatus", "status") as? String ?? "?"
         guard status == "OK" else {
             let reason = YouTubeParser.dig(root, "playabilityStatus", "reason") as? String ?? status
@@ -701,12 +771,22 @@ actor YouTubeMusic {
         if let returned = YouTubeParser.dig(root, "videoDetails", "videoId") as? String, returned != videoId {
             throw YouTubeError.invalidResponse
         }
-        return try audioStreams(root, key: key, client: client)
+        let manifest = (YouTubeParser.dig(root, "streamingData", "hlsManifestUrl") as? String)
+            .flatMap { URL(string: $0) }.flatMap { $0.scheme == "https" ? $0 : nil }
+        let direct: [YTStream]
+        do { direct = try audioStreams(root, key: key, client: client) }
+        catch { if manifest == nil { throw error }; direct = [] }
+        return PlayerSource(direct: direct, manifest: manifest)
     }
 
     private func audioStreams(_ root: JSON, key: String, client: YouTubeClientProfile) throws -> [YTStream] {
         let formats = YouTubeParser.dig(root, "streamingData", "adaptiveFormats") as? [JSON] ?? []
-        let audio = formats.filter { ($0["mimeType"] as? String)?.hasPrefix("audio/mp4") == true && $0["url"] != nil }
+        let all = formats.filter { ($0["mimeType"] as? String)?.hasPrefix("audio/mp4") == true && $0["url"] != nil }
+        // The same itag can also be listed for dubbed languages and as a volume-compressed copy.
+        let original = all.filter {
+            YouTubeParser.dig($0, "audioTrack", "audioIsDefault") as? Bool != false && $0["isDrc"] as? Bool != true
+        }
+        let audio = original.isEmpty ? all : original
         let ranked = [140, 139].compactMap { itag in audio.first { $0["itag"] as? Int == itag } } + audio
         let small = key == "android_vr" || key == "tv"
         let streams = ranked.compactMap { format -> YTStream? in

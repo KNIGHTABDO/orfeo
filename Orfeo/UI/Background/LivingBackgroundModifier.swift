@@ -23,17 +23,21 @@ private struct LivingBackgroundModifier: ViewModifier {
 
     @Environment(PlayerEngine.self) private var player
     @Environment(\.colorScheme) private var colorScheme
+    @State private var isScrolling = false
 
     func body(content: Content) -> some View {
         content.frame(maxWidth: .infinity, maxHeight: .infinity).background {
             if isActive {
-                LivingBackground(source: source)
+                LivingBackground(source: source, isHeld: isScrolling)
                     .transition(.opacity)
             } else {
                 fallback.ignoresSafeArea()
             }
         }
         .animation(.easeInOut(duration: 0.6), value: isActive)
+        // Redrawing the full-screen field also redraws the glass above it: leave that time to the scrolling.
+        .onScrollPhaseChange { _, phase in isScrolling = phase.isScrolling }
+        .onDisappear { isScrolling = false }
     }
 
     private var isActive: Bool {

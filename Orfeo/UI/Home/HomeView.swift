@@ -30,7 +30,7 @@ struct HomeView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 28) {
                 if isFirstFullSync(counts: counts) {
-                    syncBanner
+                    SyncBanner()
                 }
 
                 if !newest.isLoaded && !recent.isLoaded && !counts.isLoaded {
@@ -47,7 +47,7 @@ struct HomeView: View {
                         case .topPicks:
                             if !topPicks.value.isEmpty { topPicksShelf(topPicks.value) }
                         case .upNext:
-                            upNextShelf
+                            UpNextShelf()
                         case .continueListening:
                             if !continueListening.value.isEmpty {
                                 SongColumnsShelf(title: "Continue Listening", songs: continueListening.value, route: .songList(.recentlyPlayed))
@@ -154,33 +154,6 @@ struct HomeView: View {
             .padding(.horizontal, Theme.margin)
     }
 
-    private var syncBanner: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(app.syncStatus.phase.isEmpty ? "Syncing library…" : app.syncStatus.phase)
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.secondaryLabel)
-                    .lineLimit(1)
-                Spacer()
-                if app.syncStatus.fraction > 0 {
-                    Text(app.syncStatus.fraction, format: .percent.precision(.fractionLength(0)))
-                        .font(.subheadline.monospacedDigit())
-                        .foregroundStyle(Theme.tertiaryLabel)
-                        .contentTransition(.numericText())
-                }
-            }
-            if app.syncStatus.fraction > 0 {
-                ProgressView(value: app.syncStatus.fraction)
-                    .tint(Theme.accent)
-            }
-        }
-        .padding(.horizontal, Theme.margin)
-        .animation(.smooth, value: app.syncStatus.fraction)
-        .accessibilityElement(children: .combine)
-    }
-
     // MARK: - Top Picks
 
     private func topPicksShelf(_ albums: [Album]) -> some View {
@@ -199,32 +172,6 @@ struct HomeView: View {
         if album.starred != nil { return "From your favorites" }
         if let artist = album.artist { return "Because you play \(artist)" }
         return "Picked for you"
-    }
-
-    // MARK: - Up Next Shelf
-
-    @ViewBuilder
-    private var upNextShelf: some View {
-        if !player.upcoming.isEmpty {
-            ShelfSection(title: "Up Next", items: player.upcoming, onHeaderTap: {
-                ui?.playerPanel = .queue
-                ui?.isPlayerPresented = true
-            }) { entry in
-                Button {
-                    if let offset = player.upcoming.firstIndex(where: { $0.id == entry.id }) {
-                        Haptics.impact(.light)
-                        player.skip(toUpcomingOffset: offset)
-                    }
-                } label: {
-                    AlbumTile(coverArt: entry.song.coverArt, title: entry.song.title, subtitle: entry.song.artist)
-                }
-                .buttonStyle(.plain)
-                .contextMenu {
-                    SongActionsMenu(song: entry.song)
-                }
-            }
-            .scrollClipDisabled()
-        }
     }
 
     // MARK: - Shelves

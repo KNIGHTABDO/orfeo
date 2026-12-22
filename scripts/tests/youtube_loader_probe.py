@@ -17,6 +17,7 @@ music = (root / "Orfeo/Core/YouTube/YouTubeMusic.swift").read_text()
 models = music[music.index("enum YouTubeError:"):music.index("/// YouTube Music over InnerTube:")]
 methods = loader.replace("import AVFoundation", "")
 transfer = (root / "Orfeo/Core/YouTube/YouTubeRangeTransfer.swift").read_text()
+hls = (root / "Orfeo/Core/YouTube/YouTubeHLS.swift").read_text()
 expected = b"0123456789abcdef"
 requests = []
 with tempfile.TemporaryDirectory() as folder:
@@ -123,7 +124,7 @@ final class DataRequest {
 }
 final class AVAssetResourceLoadingRequest {
  var contentInformationRequest:ContentInfo?=ContentInfo();var dataRequest:DataRequest?=DataRequest()
- var outcome="pending"
+ var outcome="pending";var redirect:URLRequest?;var response:URLResponse?
  func finishLoading(){outcome="success"}
  func finishLoading(with error:Error){outcome="failure:"+error.localizedDescription}
 }
@@ -179,6 +180,15 @@ main = r'''
   precondition(link.id == id && link.embed.absoluteString == "https://www.youtube.com/embed/\(fixtureID)?playsinline=1&start=5432")
   precondition(link.music.absoluteString == "https://music.youtube.com/watch?v=\(fixtureID)")
   precondition(YouTubePlayerLink(entryID:id, videoID:"a/b?cdefghi", position:0) == nil)
+  let master = """
+  #EXTM3U
+  #EXT-X-MEDIA:URI="https://h/expire/1797978869/small",TYPE=AUDIO,GROUP-ID="233",NAME="Default",DEFAULT=YES
+  #EXT-X-MEDIA:URI="https://h/dub",TYPE=AUDIO,GROUP-ID="234",NAME="A, dub",DEFAULT=NO
+  #EXT-X-MEDIA:URI="https://h/original",TYPE=AUDIO,GROUP-ID="234",NAME="Default",DEFAULT=YES
+  """
+  let renditions = YouTubeHLS.renditions(in: master)
+  precondition(renditions.map(\.itag) == [234, 233] && renditions[0].url.path == "/original")
+  precondition(YouTubeHLS.expiry(of: renditions[1].url).timeIntervalSince1970 == 1797978869)
   let loader = YouTubeResourceLoader(videoId:fixtureID,serverOnly:false)
   precondition(YouTubeResourceLoader.videoId(in:YouTubeResourceLoader.url(videoId:fixtureID)!) == fixtureID)
   let av = AVAssetResourceLoader()
@@ -205,7 +215,7 @@ try:
     with tempfile.TemporaryDirectory(prefix="km-loader-probe-") as temp:
         source = Path(temp) / "Probe.swift"
         binary = Path(temp) / "probe"
-        source.write_text(stubs + models + transfer + methods + main)
+        source.write_text(stubs + models + hls + transfer + methods + main)
         build = subprocess.run(["swiftc", "-parse-as-library", str(source), "-o", str(binary)],
                                capture_output=True, text=True, timeout=120)
         if build.returncode:

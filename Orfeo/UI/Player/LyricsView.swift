@@ -161,7 +161,10 @@ struct LyricsView: View {
                             let line = item.line
                             let isActive = (index == activeIndex)
                             let distance = abs(index - (activeIndex ?? 0))
-                            let blurRadius: CGFloat = look.lyricsBlur && distance > 2 ? min(CGFloat(distance - 2) * 1.0, 2.0) : 0
+                            // Only around the current line: blurring the whole song costs frames, and lines being
+                            // browsed by hand should be readable.
+                            let isBlurred = look.lyricsBlur && !isUserScrolling && (3...14).contains(distance)
+                            let blurRadius: CGFloat = isBlurred ? min(CGFloat(distance - 2), 2) : 0
                             let opacity: Double = isActive ? 1.0 : 0.45
 
                             Button {

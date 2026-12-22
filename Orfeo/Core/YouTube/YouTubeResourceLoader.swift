@@ -72,8 +72,7 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
             return true
         }
         requests[ObjectIdentifier(request)] = request
-        if stream != nil { drain() }
-        else if opening == nil { open() }
+        if stream != nil { drain() } else if opening == nil { open() }
         return true
     }
 
@@ -108,7 +107,7 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                 } else {
                     stream = try await YouTubeMusic.shared.stream(videoId: videoId)
                 }
-                let head = await YouTubeMusic.shared.head(videoId: videoId, url: stream.url)
+                let opened = await YouTubeMusic.shared.head(videoId: videoId, url: stream.url)
                 try Task.checkCancellation()
                 self?.queue.async { [weak self] in
                     guard let self, self.generation == generation else { return }
@@ -118,8 +117,8 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
                         self.usingServer = stream.client == "server"
                         self.opened = true
                     }
-                    self.length = head?.total ?? stream.contentLength ?? 0
-                    if let head, !head.data.isEmpty {
+                    self.length = opened?.total ?? stream.contentLength ?? 0
+                    if let head = opened, !head.data.isEmpty {
                         self.entityTag = head.entityTag
                         self.blocks = [Block(range: 0...(Int64(head.data.count) - 1), data: head.data)]
                     }
@@ -138,6 +137,10 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
 
     private func drain() {
         guard let stream, !requests.isEmpty else { return }
+        if stream.playlist {
+            redirect(to: stream)
+            return
+        }
         if length <= 0 {
             read(0...((64 << 10) - 1), from: stream)
             return
@@ -191,6 +194,22 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
         }
         for offset in demand {
             schedule(at: offset, from: stream)
+        }
+    }
+
+    /// AVPlayer only plays HLS from an address that says so: under this loader's `.m4a` URL the playlist itself is
+    /// rejected, but a redirect to it is followed. AVPlayer then loads (and for live audio, reloads) it natively.
+    private func redirect(to stream: YTStream) {
+        let pending = Array(requests.values)
+        requests.removeAll()
+        if !delivered {
+            delivered = true
+            timingLock.withLock { firstResponse = ProcessInfo.processInfo.systemUptime }
+        }
+        for request in pending {
+            request.redirect = URLRequest(url: stream.url)
+            request.response = HTTPURLResponse(url: stream.url, statusCode: 302, httpVersion: nil, headerFields: nil)
+            request.finishLoading()
         }
     }
 

@@ -15,6 +15,8 @@ struct LivingBackground: View {
     var forceDark = false
     /// Set by the player itself; other screens freeze while the full player covers them.
     var isPlayerSurface = false
+    /// Holds the current frame, e.g. while the content on top scrolls.
+    var isHeld = false
 
     @Environment(PlayerEngine.self) private var player
     @Environment(UIState.self) private var ui: UIState?
@@ -30,6 +32,9 @@ struct LivingBackground: View {
     @State private var fadeStart = Date.distantPast
     @State private var fading = false
     @State private var visible = false
+    /// The field runs on its own clock, stopped while frozen, so it resumes where it was instead of jumping.
+    @State private var frozenSince: Date?
+    @State private var frozenTotal: TimeInterval = 0
 
     private static let fade: Double = 1.6
     /// CI screenshots (`-KMDemo YES -KMAnimateBackground YES`): keep moving even if the simulator can't play audio.
@@ -53,7 +58,8 @@ struct LivingBackground: View {
                 let k = fromColors == nil ? 1 : LivingField.ease(Float(min(1, now.timeIntervalSince(fadeStart) / Self.fade)))
                 let colors = fromColors.map { LivingField.mix($0, toColors, k) } ?? toColors
                 // Wrap the clock so Float keeps sub-frame precision; 40 matches the recipe's start offset.
-                let t = Float((now.timeIntervalSinceReferenceDate * speed).truncatingRemainder(dividingBy: 20_000)) + 40
+                let clock = (frozenSince ?? now).timeIntervalSinceReferenceDate - frozenTotal
+                let t = Float((clock * speed).truncatingRemainder(dividingBy: 20_000)) + 40
                 let mesh = LivingField.mesh(palette: colors, time: t, aspect: aspect, look: look)
                 MeshGradient(width: LivingField.side, height: LivingField.side,
                              points: mesh.points, colors: mesh.colors, smoothsColors: true)
@@ -66,6 +72,14 @@ struct LivingBackground: View {
         .accessibilityHidden(true)
         .onAppear { visible = true }
         .onDisappear { visible = false }
+        .onChange(of: isFrozen, initial: true) { _, frozen in
+            if frozen {
+                frozenSince = .now
+            } else if let since = frozenSince {
+                frozenTotal += Date.now.timeIntervalSince(since)
+                frozenSince = nil
+            }
+        }
         .task(id: paletteKey) { await loadPalette() }
         #if DEBUG
         .onAppear { CPUSampler.start() }
@@ -73,7 +87,7 @@ struct LivingBackground: View {
     }
 
     private var isFrozen: Bool {
-        !isVisuallyActive || lowPower.isOn || (!player.isPlaying && !Self.demoAlwaysAnimate)
+        isHeld || !isVisuallyActive || lowPower.isOn || (!player.isPlaying && !Self.demoAlwaysAnimate)
             || (!isPlayerSurface && ui?.isPlayerPresented == true)
     }
 

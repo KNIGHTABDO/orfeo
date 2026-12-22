@@ -147,3 +147,65 @@ struct AccountAvatarMenu: View {
         return String(source.prefix(1)).uppercased()
     }
 }
+
+/// Observes the queue on its own: read in Home's body, every song change rebuilt the whole page.
+struct UpNextShelf: View {
+    @Environment(PlayerEngine.self) private var player
+    @Environment(UIState.self) private var ui: UIState?
+
+    var body: some View {
+        let upcoming = player.upcoming
+        if !upcoming.isEmpty {
+            ShelfSection(title: "Up Next", items: upcoming, onHeaderTap: {
+                ui?.playerPanel = .queue
+                ui?.isPlayerPresented = true
+            }) { entry in
+                Button {
+                    if let offset = player.upcoming.firstIndex(where: { $0.id == entry.id }) {
+                        Haptics.impact(.light)
+                        player.skip(toUpcomingOffset: offset)
+                    }
+                } label: {
+                    AlbumTile(coverArt: entry.song.coverArt, title: entry.song.title, subtitle: entry.song.artist)
+                }
+                .buttonStyle(.plain)
+                .contextMenu {
+                    SongActionsMenu(song: entry.song)
+                }
+            }
+            .scrollClipDisabled()
+        }
+    }
+}
+
+/// First sync progress; its own view so each step redraws the banner and not all of Home.
+struct SyncBanner: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                ProgressView()
+                    .controlSize(.small)
+                Text(app.syncStatus.phase.isEmpty ? "Syncing library…" : app.syncStatus.phase)
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.secondaryLabel)
+                    .lineLimit(1)
+                Spacer()
+                if app.syncStatus.fraction > 0 {
+                    Text(app.syncStatus.fraction, format: .percent.precision(.fractionLength(0)))
+                        .font(.subheadline.monospacedDigit())
+                        .foregroundStyle(Theme.tertiaryLabel)
+                        .contentTransition(.numericText())
+                }
+            }
+            if app.syncStatus.fraction > 0 {
+                ProgressView(value: app.syncStatus.fraction)
+                    .tint(Theme.accent)
+            }
+        }
+        .padding(.horizontal, Theme.margin)
+        .animation(.smooth, value: app.syncStatus.fraction)
+        .accessibilityElement(children: .combine)
+    }
+}

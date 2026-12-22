@@ -63,7 +63,9 @@ struct YTLoader<Value: Sendable, Content: View>: View {
             }
         }
         .task(id: id) {
-            if value == nil { await fetch() }
+            guard value == nil else { return }
+            errorMessage = nil
+            await fetch()
         }
     }
 
@@ -71,8 +73,9 @@ struct YTLoader<Value: Sendable, Content: View>: View {
         do {
             let loaded = try await load()
             withAnimation(.smooth(duration: 0.2)) { value = loaded }
-        } catch is CancellationError {
         } catch {
+            // Leaving the page cancels its request, which URLSession reports as a failure of its own.
+            guard !Task.isCancelled, !(error is CancellationError) else { return }
             Log.api.warning("YouTube Music page \(id) failed: \(error.localizedDescription)")
             errorMessage = error.localizedDescription
         }
@@ -105,10 +108,8 @@ struct YTItemTile: View {
                     }
                 }
             } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    AlbumTile(coverArt: s.thumbnail, title: s.title, subtitle: s.artistLine)
-                    if matches[s.song.id] != nil { InLibraryBadge() }
-                }
+                AlbumTile(coverArt: s.thumbnail, title: s.title,
+                          subtitle: (matches[s.song.id] != nil).inLibrarySubtitle(s.artistLine))
             }
             .buttonStyle(.plain)
             .contextMenu { SongActionsMenu(song: s.song) }
@@ -196,15 +197,8 @@ private struct YTSongListContent: View {
                         }
                     }
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        SongRow(title: song.title, subtitle: song.artist, duration: song.durationSeconds,
-                                leading: numbered ? .trackNumber(index + 1) : .artwork(song.coverArt),
-                                isPlaying: player.currentSong?.id == song.id || (local != nil && player.currentSong?.id == local?.id), isPaused: !player.isPlaying) {
-                            SongActionsMenu(song: song)
-                        }
-                        if matches[song.id] != nil {
-                            InLibraryBadge().padding(.leading, numbered ? 40 : 60)
-                        }
+                    YTSongRow(song: song, local: local, leading: numbered ? .trackNumber(index + 1) : .artwork(song.coverArt)) {
+                        SongActionsMenu(song: song)
                     }
                     .padding(.vertical, 6)
                     .padding(.horizontal, Theme.margin)
@@ -217,6 +211,23 @@ private struct YTSongListContent: View {
                 }
             }
         }
+    }
+}
+
+/// Watches the player itself, so play, pause and song changes redraw rows and not the list around them.
+private struct YTSongRow<MenuContent: View>: View {
+    let song: Song
+    /// The library's own copy, when there is one.
+    let local: Song?
+    let leading: SongRow<MenuContent>.Leading
+    @ViewBuilder let menu: () -> MenuContent
+    @Environment(PlayerEngine.self) private var player
+
+    var body: some View {
+        let current = player.currentSong?.id
+        let isPlaying = current != nil && (current == song.id || current == local?.id)
+        SongRow(title: song.title, subtitle: (local != nil).inLibrarySubtitle(song.artist), duration: song.durationSeconds,
+                leading: leading, isPlaying: isPlaying, isPaused: isPlaying && !player.isPlaying, menu: menu)
     }
 }
 
@@ -387,22 +398,14 @@ private struct YTSongColumnsContent: View {
             }
 
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHGrid(rows: Array(repeating: GridItem(.fixed(matches.isEmpty ? 56 : 76), spacing: 4), count: rowCount), spacing: 18) {
+                LazyHGrid(rows: Array(repeating: GridItem(.fixed(56), spacing: 4), count: rowCount), spacing: 18) {
                     ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
                         Button {
                             Haptics.impact(.light)
                             let playable = songs.map { player.preferredYouTubeSong($0, libraryMatch: matches[$0.id]) }
                             player.play(playable, startAt: index, shuffle: false)
                         } label: {
-                            VStack(alignment: .leading, spacing: 2) {
-                                SongRow(
-                                    song: song,
-                                    isPlaying: player.currentSong?.id == song.id
-                                        || (matches[song.id] != nil && player.currentSong?.id == matches[song.id]?.id),
-                                    isPaused: !player.isPlaying
-                                )
-                                if matches[song.id] != nil { InLibraryBadge().padding(.leading, 60) }
-                            }
+                            YTSongRow(song: song, local: matches[song.id], leading: .artwork(song.coverArt)) { EmptyView() }
                         }
                         .buttonStyle(.plain)
                         .frame(width: columnWidth)

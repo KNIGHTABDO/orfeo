@@ -92,6 +92,9 @@ Nothing above was renamed. These are extras:
 | `GET /settings` | | `{"autoscan": false, "maxTabs": 3, …}` |
 | `PUT /settings` | any subset of the fields | the new settings (saved to `~/.config/orfeo-artwork/config.json`) |
 | `GET /events?jobId=&limit=` | | `{"events": [{"ts","jobId","level","message"}]}` (a short audit trail) |
+| `POST /director/batch` | `{"albumIds": ["…"], "note": "optional"}` | `{"started", "albums", "skippedApple", "note"}`: Knight plans several albums at once, in the background |
+| `GET /scan-apple` · `POST /scan-apple` | `{"force": false}` | state or result of the library scan for existing Apple motion art |
+| `POST /queue-missing` | `{"limit": 20, "useBatch": true}` | queues the most played albums that have no artwork yet |
 
 - Job ids look like `job_<n>`. Every `/jobs/<jobId>` path also takes the bare number.
 - A Job also carries `plan` (ScenePlan or null), `attempts`, `publishedAt` and `retryAt` (both ISO or null).
@@ -100,11 +103,12 @@ Nothing above was renamed. These are extras:
   for any other variant (so the Use/Redo cards can preview them).
 - With `autoPublish: false` in settings, a finished job stops in `review` until `POST /jobs/<id>/review` or `/use`.
 - `priority` takes `"high"`/`"normal"` or a number (high = 10, normal = 0). `source` is free text.
+- Remote GPU render workers (Colab, Kaggle) pair and pull tasks under `/artwork/v1/render/…` (`src/remote.mjs`).
 - `POST /plan` answers from the factory's built-in planner: one `gemini-app` video layer (animate the cover itself)
   plus `code` shader layers (light sweep, dust, a beat pulse for fast albums), coloured from the cover's palette.
   Phase 4 makes it smarter without changing the shape.
-- Layer providers fall down a ladder when one fails: video `gemini-app → aistudio → flow → code`,
-  stills `aistudio → (chatgpt, if on) → code`. `code` never fails, so a job always ends with something.
+- Layer providers fall down a ladder when one fails: video `gemini-app → aistudio-video → flow → code`,
+  stills `aistudio-image → (chatgpt, if on) → code`. `code` never fails, so a job always ends with something.
 - The app (through Funnel, with Subsonic auth `u`+`t`+`s` or `u`+`p`) may call `GET /health`, `GET /status`,
   `GET /albums/<id>`, `POST /albums/<id>/redo`, `POST /albums/<id>/use` and the files. Every other endpoint needs
   localhost, or `Authorization: Bearer <token>` from `~/.config/orfeo-artwork/token` (made on first start).

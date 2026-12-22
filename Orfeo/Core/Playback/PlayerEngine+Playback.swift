@@ -861,6 +861,10 @@ extension PlayerEngine {
             message = error?.localizedDescription ?? "Audio ended unexpectedly."
         }
         var kind = PlaybackWatchdog.classify(error, httpStatus: p.item.errorLog()?.events.last?.errorStatusCode)
+        if p.youtubeLoader?.playbackStream?.client == "server",
+           case .http(let status)? = error as? YouTubeError, [502, 503, 504].contains(status) {
+            kind = .backupFailed
+        }
         if p.resolved.kind == .cached || p.resolved.kind == .downloaded { kind = .other }
         PlaybackLog.logger.error("Item failed (\(p.entry.song.id), \(kind.rawValue)): \(message)")
         if p.resolved.kind == .downloaded, p === tracked || p === nextPrepared,

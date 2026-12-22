@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 
 /// Custom player scrubber (Apple Music style):
 /// - 5pt capsule that thickens to 10pt and brightens while dragging
@@ -16,6 +17,13 @@ struct PlayerScrubberView: View {
     @State private var speed: ScrubSpeed = .full
     @State private var wasAtStart = false
     @State private var wasAtEnd = false
+
+    @State private var slowEntry: UUID?
+    @State private var officialPlayer: YouTubePlayerLink?
+
+    private var waitingEntry: UUID? {
+        player.bufferingYouTube ? player.currentEntry?.id : nil
+    }
 
     enum ScrubSpeed: Equatable {
         case full, half, quarter, fine
@@ -105,6 +113,24 @@ struct PlayerScrubberView: View {
                     if isDragging {
                         Text(speed.label)
                             .foregroundStyle(Color.white.opacity(0.85))
+                    } else if let entry = player.currentEntry,
+                              player.offersRetry || (slowEntry == entry.id && player.bufferingYouTube),
+                              let videoID = entry.song.youTubeVideoId {
+                        Button {
+                            guard player.currentEntry?.id == entry.id,
+                                  let link = YouTubePlayerLink(entryID: entry.id, videoID: videoID,
+                                                               position: player.currentTime) else { return }
+                            if player.showsPauseControl { player.pause() }
+                            officialPlayer = link
+                        } label: {
+                            Label("YouTube player", systemImage: "play.rectangle.fill")
+                                .padding(.horizontal, 8)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.white)
+                        .frame(height: 16)
                     } else if !player.formatDescription.isEmpty {
                         Text(player.formatDescription)
                             .foregroundStyle(Color.white.opacity(0.65))
@@ -130,6 +156,38 @@ struct PlayerScrubberView: View {
                     .font(.system(size: 12, weight: .semibold, design: .rounded))
                     .monospacedDigit()
                     .foregroundStyle(Color.white.opacity(isDragging ? 1 : 0.85))
+            }
+        }
+        .task(id: waitingEntry) {
+            slowEntry = nil
+            guard let entry = waitingEntry else { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            if waitingEntry == entry { slowEntry = entry }
+        }
+        .onChange(of: player.currentEntry?.id) { _, _ in officialPlayer = nil }
+        .onChange(of: player.showsPauseControl) { _, resumed in
+            if resumed { officialPlayer = nil }
+        }
+        .sheet(item: $officialPlayer) { link in
+            NavigationStack {
+                VStack(spacing: 16) {
+                    YouTubeEmbed(link: link)
+                        .frame(minHeight: 200)
+                    Link("Open in YouTube Music", destination: link.music)
+                        .buttonStyle(.borderedProminent)
+                    Text("Your Orfeo queue stays paused while you listen here.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .padding(.bottom)
+                .navigationTitle("YouTube")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { officialPlayer = nil }
+                    }
+                }
             }
         }
     }
@@ -179,5 +237,31 @@ struct PlayerScrubberView: View {
         isDragging = false
         speed = .full
         Haptics.selection()
+    }
+}
+
+/// Keep YouTube's player and its controls visible. Playback starts only on a user tap.
+private struct YouTubeEmbed: UIViewRepresentable {
+    let link: YouTubePlayerLink
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = false
+        let view = WKWebView(frame: .zero, configuration: config)
+        var request = URLRequest(url: link.embed)
+        // Identify the embedding iOS app to YouTube using its actual bundle ID.
+        if let identifier = Bundle.main.bundleIdentifier?.lowercased() {
+            request.setValue("https://\(identifier)/", forHTTPHeaderField: "Referer")
+        }
+        view.load(request)
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ view: WKWebView, coordinator: ()) {
+        view.stopLoading()
+        view.loadHTMLString("", baseURL: nil)
     }
 }

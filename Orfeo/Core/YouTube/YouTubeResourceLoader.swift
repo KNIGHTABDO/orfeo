@@ -209,7 +209,10 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
             }
             // Keep startup reads small so a seek can get a transfer slot quickly.
             let size: Int64 = min(stream.chunkSize, offset < (512 << 10) ? 128 << 10 : 512 << 10)
-            let end = offset + min(size, length - offset) - 1
+            // A capped response can leave a gap before another pending or cached read.
+            var end = offset + min(size, length - offset) - 1
+            for range in reads.keys where range.lowerBound > offset { end = min(end, range.lowerBound - 1) }
+            for block in blocks where block.range.lowerBound > offset { end = min(end, block.range.lowerBound - 1) }
             read(offset...end, from: stream)
             offset = end + 1
         }
@@ -288,8 +291,9 @@ final class YouTubeResourceLoader: NSObject, AVAssetResourceLoaderDelegate, @unc
         switch result {
         case .success(let (newStream, chunk)):
             guard accepts(newStream, replacing: url, chunk: chunk) else { return }
-            blocks.removeAll { range.contains($0.range.lowerBound) && range.contains($0.range.upperBound) }
-            blocks.append(Block(range: range.lowerBound...(range.lowerBound + Int64(chunk.data.count) - 1), data: chunk.data))
+            let received = range.lowerBound...(range.lowerBound + Int64(chunk.data.count) - 1)
+            blocks.removeAll { received.contains($0.range.lowerBound) && received.contains($0.range.upperBound) }
+            blocks.append(Block(range: received, data: chunk.data))
             trimBlocks(reserving: reads.keys.reduce(0) { $0 + Int($1.upperBound - $1.lowerBound + 1) })
         case .failure(let error):
             if requests.values.contains(where: {

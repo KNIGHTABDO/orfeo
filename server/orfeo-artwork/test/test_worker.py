@@ -58,6 +58,49 @@ class WorkerScriptsTests(unittest.TestCase):
         self.assertEqual((b1, changed1), (b"<html>v1</html>", True))
         self.assertEqual((b2, changed2), (b"<html>v1</html>", False))
 
+    def _render(self, w, outcomes):
+        """Runs one album where each try ends as listed; returns (tries, browser restarts, reported result, uploads)."""
+        import asyncio
+        import json
+        import tempfile
+        tries, reported, uploads = [], [], []
+
+        class FakeSlot:
+            gpu_idx, restarts = None, 0
+            browser = mock.Mock(is_connected=lambda: True)
+
+            async def restart(self):
+                self.restarts += 1
+
+        async def fake_size(browser, url, scene, name, *a):
+            if name == "square":
+                tries.append(outcomes[len(tries)])
+                if tries[-1]:
+                    raise tries[-1]
+
+        def api(method, path, data=None, raw=False, **k):
+            if "/done" in path:
+                reported.append(json.loads(data)["ok"])
+            return b""
+
+        task = {"id": 7, "fps": 30, "files": ["cover.jpg"], "sizes": {"square": [8, 8], "tall": [8, 12]},
+                "scene": {"loop": 1, "cover": "cover.jpg", "layers": []}}
+        slot = FakeSlot()
+        with tempfile.TemporaryDirectory() as d, mock.patch.multiple(
+                w, WORK=d, api_retry=api, render_size=fake_size, log=lambda *a: None,
+                put_file=lambda t, n, p: uploads.append(n), fetch_scene_html_cached=lambda: (b"", None)):
+            asyncio.run(w.run_one(slot, task, [], "chrome", "cdp", None))
+        return len(tries), slot.restarts, reported, len(uploads)
+
+    def test_lost_canvas_is_rendered_again_never_uploaded(self):
+        w = _load("orfeo_colab_worker_lost", COLAB_WORKER)
+        lost = w.CanvasLost("lost")
+        self.assertEqual(self._render(w, [None]), (1, 0, [True], 3))
+        self.assertEqual(self._render(w, [lost, None]), (2, 1, [True], 3))
+        self.assertEqual(self._render(w, [lost] * 3), (3, 2, [False], 0))
+        # Any other error is the scene's own fault: trying again would only cost GPU time.
+        self.assertEqual(self._render(w, [RuntimeError("bad scene")]), (1, 0, [False], 0))
+
     def test_push_kaggle_metadata(self):
         pk = _load("orfeo_push_kaggle_test", PUSH_KAGGLE)
         meta = pk.build_metadata("knight/orfeo-gpu", "Orfeo GPU", private=True)

@@ -4,7 +4,7 @@ import Foundation
 enum HermesEvent: Sendable, Equatable {
     case textDelta(String)
     case toolStarted(id: String, name: String, argumentsJSON: String)
-    case toolFinished(id: String)
+    case toolFinished(id: String, failed: Bool)
     case completed(fullText: String)
     case failed(String)
 }
@@ -269,6 +269,7 @@ actor HermesClient {
                                     || status == "completed"
                                     || status == "finished"
                                     || status == "done"
+                                    || status == "failed"
 
                                 if isFinished {
                                     let callId = (json["id"] as? String)
@@ -276,7 +277,7 @@ actor HermesClient {
                                         ?? (json["call_id"] as? String)
                                         ?? lastToolId
                                         ?? ""
-                                    continuation.yield(.toolFinished(id: callId))
+                                    continuation.yield(.toolFinished(id: callId, failed: status == "failed"))
                                 } else {
                                     let callId = (json["id"] as? String)
                                         ?? (json["tool_call_id"] as? String)

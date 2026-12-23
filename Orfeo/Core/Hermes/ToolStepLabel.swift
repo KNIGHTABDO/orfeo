@@ -46,7 +46,7 @@ enum ToolStepLabel {
         if combined.contains("web_search") || combined.contains("browser") {
             return Info(label: "Searching the web", systemImage: "globe")
         }
-        return Info(label: "Working…", systemImage: "gearshape")
+        return Info(label: lowerName == "terminal" ? "Running a command" : "Using a tool", systemImage: "gearshape")
     }
 
     private static func orfeoToolLabel(_ name: String) -> Info? {
@@ -56,6 +56,13 @@ enum ToolStepLabel {
         case "library.albums", "library.album": return Info(label: "Looking up albums", systemImage: "square.stack")
         case "library.genres": return Info(label: "Reading genres", systemImage: "guitars")
         case "library.top": return Info(label: "Checking most played", systemImage: "chart.bar")
+        case "music.check": return Info(label: "Checking your library", systemImage: "folder")
+        case "music.add": return Info(label: "Adding a song", systemImage: "arrow.down.circle")
+        case "music.batch": return Info(label: "Adding songs", systemImage: "arrow.down.circle")
+        case "playlist.create": return Info(label: "Making a playlist", systemImage: "music.note.list")
+        case "playlist.add": return Info(label: "Adding to a playlist", systemImage: "text.badge.plus")
+        case "artwork.batch": return Info(label: "Ordering animated covers", systemImage: "sparkles.rectangle.stack")
+        case "artwork.scan": return Info(label: "Looking for missing covers", systemImage: "magnifyingglass")
         case "artwork.status": return Info(label: "Checking animated covers", systemImage: "sparkles")
         case "artwork.plan": return Info(label: "Planning an animated cover", systemImage: "lightbulb")
         case "artwork.queue": return Info(label: "Ordering animated covers", systemImage: "sparkles.rectangle.stack")

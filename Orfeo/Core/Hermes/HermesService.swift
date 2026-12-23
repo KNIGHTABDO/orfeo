@@ -344,9 +344,10 @@ final class HermesService {
                     } else {
                         self.activeToolSteps.append(step)
                     }
-                case .toolFinished(let id):
+                case .toolFinished(let id, let failed):
                     if let index = self.activeToolSteps.firstIndex(where: { $0.id == id }) {
                         self.activeToolSteps[index].isRunning = false
+                        self.activeToolSteps[index].failed = failed
                     }
                 case .completed(let fullText):
                     finalFullText = fullText

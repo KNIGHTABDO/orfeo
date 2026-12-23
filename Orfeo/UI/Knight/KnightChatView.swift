@@ -336,9 +336,11 @@ struct KnightChatView: View {
                             .controlSize(.mini)
                             .tint(Theme.secondaryLabel)
                     } else {
-                        Image(systemName: "checkmark")
+                        let failed = step.failed == true
+                        Image(systemName: failed ? "xmark" : "checkmark")
                             .font(.system(size: 11, weight: .bold))
-                            .foregroundStyle(Color.green)
+                            .foregroundStyle(failed ? Color.red : Color.green)
+                            .accessibilityLabel(failed ? "Failed" : "Done")
                     }
 
                     Image(systemName: step.systemImage)

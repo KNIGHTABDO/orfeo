@@ -325,6 +325,9 @@ async def upload_cookies(file: UploadFile = File(...)):
     out, fmt = _normalize_cookies_bytes(raw)
     config.COOKIES_PATH.write_bytes(out)
     os.chmod(config.COOKIES_PATH, 0o600)
+    # Studio runs as root in its container; Knight reads the same file as the user who owns the folder.
+    folder = config.COOKIES_PATH.parent.stat()
+    os.chown(config.COOKIES_PATH, folder.st_uid, folder.st_gid)
     return {"ok": True, "bytes": len(out), "format": fmt}
 
 

@@ -51,8 +51,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self.reply({'success': True})
         if s.lists_fail and s.rented and s.machines:
             return self.reply({}, 400)
-        self.reply({'instances': [{'id': i, 'label': 'orfeo-render', 'actual_status': s.status} for i in s.machines]
-                    + [{'id': 7, 'label': 'something else', 'actual_status': 'running'}]})
+        if not self.path.startswith('/api/v1/instances/'):
+            return self.reply({'error': 'deprecated_endpoint'}, 410)
+        if 'after_token' not in self.path:   # ours are on the second page
+            return self.reply({'instances': [{'id': 7, 'label': 'something else', 'actual_status': 'running'}], 'next_token': 'p2'})
+        self.reply({'next_token': None, 'instances': [{'id': i, 'label': 'orfeo-render', 'actual_status': s.status} for i in s.machines]})
 
     do_GET = do_PUT = do_POST = do_DELETE = handle_any
 

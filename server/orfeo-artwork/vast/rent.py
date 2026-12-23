@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+from urllib.parse import quote
 
 API = os.environ.get('VAST_URL', 'https://console.vast.ai').rstrip('/') + '/api'
 FACTORY = os.environ.get('ORFEO_FACTORY', 'https://music.84-235-234-104.sslip.io/artwork/v1').rstrip('/')
@@ -63,7 +64,16 @@ def offers(max_price, min_cores=24):
 
 
 def mine():
-    return [i for i in call('GET', '/v0/instances/?owner=me').get('instances') or [] if i.get('label') == LABEL]
+    """Our machines. Throws on an unexpected answer: "no list" must never read as "no machines"."""
+    rows, token = [], None
+    while True:
+        r = call('GET', '/v1/instances/?limit=25' + (f'&after_token={quote(str(token))}' if token else ''))
+        if not isinstance(r.get('instances'), list):
+            raise RuntimeError(f'vast.ai gave no machine list: {str(r)[:200]}')
+        rows += r['instances']
+        token = r.get('next_token')
+        if not token:
+            return [i for i in rows if i.get('label') == LABEL]
 
 
 def destroy(iid, wait=5):

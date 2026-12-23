@@ -107,6 +107,9 @@ The app's name is **Orfeo** (was Duet, before that Knight Music): music plus Str
   (`yt/audio/<id>`) is the last resort.
 - `YouTubeConfigStore` merges the server's yt-dlp client table, BitChord's client list and
   `config/youtube.json` (applied last; `playerOrder` is `["visionos"]`).
+- What plays next (`similarSongs(to:)`, `YouTubeRadioSeed`): YouTube builds a radio from the style of an official
+  song but from the title words of an uploaded video, so videos borrow the radio of their official song. A radio of
+  25 songs or fewer is YouTube's unrelated filler and is replaced; other versions of the same song are left out.
 - If a song fails or buffers for 4 s, Now Playing offers **YouTube player** (the official embed).
 
 ## Living background (UI/Background)
@@ -167,6 +170,8 @@ Sources, in order: Apple motion art from m8tec, then the artwork factory (`serve
 - Factory clips: `square.mp4` / `tall.mp4` under `/artwork/<albumId>/` (contract in `docs/artwork-api.md`).
 - Fallback: Navidrome `getCoverArt` for albums with an animated `cover.webp` (detect animated WebP/GIF frames)
   → convert to a looping H.264 MP4 on device (AVAssetWriter) and cache.
+- Rendering: `colab/worker.py` pairs with the factory and renders its queue. Large batches run on one rented GPU
+  (`server/orfeo-artwork/vast/rent.py run`, which always destroys the machine); single new albums on the server.
 - Downloads of clips wait for an unmetered network.
 - In-app: `AnimatedArtworkView` = `AVPlayerLayer` + `AVPlayerLooper`, muted, never steals audio session.
 - Lock screen / Now Playing: iOS 26 `MPMediaItemAnimatedArtwork` with

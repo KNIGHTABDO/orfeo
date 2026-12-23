@@ -619,7 +619,8 @@ struct SearchView: View {
             ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
                 Button {
                     Haptics.impact(.medium)
-                    player.play(songs, startAt: index, shuffle: false)
+                    // The other results only share words with the search, so they are not what should play next.
+                    player.startStation(from: song)
                     addRecentSearch(committedQuery)
                 } label: {
                     SongRow(

@@ -44,7 +44,7 @@ struct SubsonicServerActions: PlaybackServerActions {
     }
 
     func similarSongs(to song: Song, count: Int) async throws -> [Song] {
-        if let videoId = song.youTubeVideoId { return try await YouTubeMusic.shared.radio(videoId: videoId).map(\.song) }
+        if song.isYouTube { return try await YouTubeMusic.shared.similarSongs(to: song).map(\.song) }
         let direct = try await client.getSimilarSongs(id: song.id, count: count)
         if !direct.isEmpty { return direct }
         guard let artistId = song.artistId else { return [] }

@@ -302,6 +302,45 @@ actor YouTubeMusic {
         return YouTubeParser.radio(root)
     }
 
+    /// Songs in the style of `song`, without other versions of it. See `YouTubeRadioSeed` for why this is not
+    /// simply `radio(videoId:)`.
+    func similarSongs(to song: Song) async throws -> [YTSong] {
+        guard let videoId = song.youTubeVideoId else { return [] }
+        let direct = try await radio(videoId: videoId)
+        let seed = direct.first { $0.videoId == videoId }
+        let title = seed?.title ?? song.title
+        let artist = seed?.artistLine ?? song.artist ?? ""
+        var picks = direct
+        var sameSongTitles = [title]
+        var officialId: String?
+        if seed?.isVideo ?? true || direct.count <= YouTubeRadioSeed.unrelatedLimit {
+            do {
+                let results = try await searchSongs(YouTubeRadioSeed.query(title: title, artist: artist))
+                let match = YouTubeRadioSeed.official(title: title, artist: artist, in: results)
+                if let match, match.song.videoId != videoId {
+                    picks = try await radio(videoId: match.song.videoId)
+                }
+                if let match, match.isSameSong {
+                    sameSongTitles.append(match.song.title)
+                    officialId = match.song.videoId
+                }
+                if picks.count <= YouTubeRadioSeed.unrelatedLimit {
+                    let name = match?.song.artistLine ?? ""
+                    let related = name.isEmpty ? results : try await searchSongs(name)
+                    if !related.isEmpty { picks = related }
+                }
+            } catch {
+                try Task.checkCancellation()
+                Log.playback.error("YouTube \(videoId): official song lookup failed: \(error.localizedDescription)")
+                picks = direct
+            }
+        }
+        return picks.filter { pick in
+            pick.videoId != videoId && pick.videoId != officialId
+                && !sameSongTitles.contains { YouTubeRadioSeed.isSameSong(pick.title, as: $0) }
+        }
+    }
+
     /// Plain lyrics from YouTube Music's Lyrics tab (unsynced).
     func lyrics(videoId: String) async throws -> String? {
         let next = try await call("next", ["videoId": videoId, "isAudioOnly": true])

@@ -74,15 +74,19 @@ extension PlayerEngine {
 
     private func stationSongs(after song: Song, excluding known: Set<String>) async -> [Song] {
         var picks: [Song] = []
-        if let videoId = song.youTubeVideoId {
+        if song.isYouTube {
             guard !services.isInternetOffline else { return [] }
             do {
-                picks = try await YouTubeMusic.shared.radio(videoId: videoId).map(\.song)
+                picks = try await YouTubeMusic.shared.similarSongs(to: song).map(\.song)
             } catch {
                 PlaybackLog.logger.error("YouTube radio failed: \(error.localizedDescription, privacy: .public)")
             }
-            var seen = Set<String>()
-            return Array(picks.filter { !known.contains($0.id) && seen.insert($0.id).inserted }.prefix(Self.stationBatch))
+            // By name too: the audio and the video of one song have different ids.
+            var seen = Set(order.map { YouTubeRadioSeed.key(title: $0.song.title, artist: $0.song.artist ?? "") })
+            return Array(picks.filter {
+                !known.contains($0.id)
+                    && seen.insert(YouTubeRadioSeed.key(title: $0.title, artist: $0.artist ?? "")).inserted
+            }.prefix(Self.stationBatch))
         }
         if !services.isOffline, let server = services.server {
             do {

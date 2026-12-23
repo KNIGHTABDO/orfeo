@@ -34,11 +34,14 @@ enum YouTubeRadioSeed {
         }) {
             return Match(song: song, isSameSong: true)
         }
-        if let song = candidates.first(where: { candidate in
-            let lead = words(ShazamService.leadArtist(candidate.artists.first?.name ?? ""))
-            return lead.contains { $0.count > 2 && isDistinctive($0) } && known.isSuperset(of: lead)
-        }) {
-            return Match(song: song, isSameSong: false)
+        // The title names the artist more reliably than the byline, which may be a fan's channel.
+        for names in [Set(words(title)), known] {
+            if let song = candidates.first(where: { candidate in
+                let lead = words(leadArtist(candidate.artists.first?.name ?? ""))
+                return lead.contains { $0.count > 2 && isDistinctive($0) } && names.isSuperset(of: lead)
+            }) {
+                return Match(song: song, isSameSong: false)
+            }
         }
         return nil
     }
@@ -54,7 +57,7 @@ enum YouTubeRadioSeed {
     /// Equal for the audio and the video of one song.
     static func key(title: String, artist: String) -> String {
         core(withoutGuests(title)).joined(separator: " ") + "|"
-            + words(ShazamService.leadArtist(artist)).joined(separator: " ")
+            + words(leadArtist(artist)).joined(separator: " ")
     }
 
     // MARK: Words
@@ -84,6 +87,10 @@ enum YouTubeRadioSeed {
         let bare = title.replacingOccurrences(of: #"[\(\[\{【].*?[\)\]\}】]"#, with: " ", options: .regularExpression)
         let main = words(bare).filter { !noise.contains($0) }
         return main.isEmpty ? words(title).filter { !noise.contains($0) } : main
+    }
+
+    private static func leadArtist(_ artist: String) -> String {
+        artist.replacingOccurrences(of: #"(?i)\s*(,|&|\sx\s|\s(feat|ft)\b).*$"#, with: "", options: .regularExpression)
     }
 
     private static func withoutGuests(_ title: String) -> String {

@@ -218,7 +218,7 @@ def build() -> Path:
     music = (YT / "YouTubeMusic.swift").read_text()
     if LIVE:
         models = (YT / "YouTubeModels.swift").read_text()
-        parts = [music, (YT / "YouTubeParser.swift").read_text(), (YT / "YouTubeConfig.swift").read_text(),
+        parts = [music, (YT / "YouTubeParser.swift").read_text(), (YT / "YouTubeRadioSeed.swift").read_text(), (YT / "YouTubeConfig.swift").read_text(),
                  (YT / "YouTubeConfigStore.swift").read_text(), models]
     else:
         parts = [music[music.index("enum YouTubeError:"):music.index("/// YouTube Music over InnerTube:")], LOOPBACK]

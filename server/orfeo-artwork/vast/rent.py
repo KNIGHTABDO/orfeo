@@ -96,7 +96,7 @@ def destroy(iid, wait=5):
 
 def tail(iid):
     try:
-        url = call('PUT', f'/v0/instances/request_logs/{iid}/', {'tail': '400'}).get('result_url')
+        url = call('PUT', f'/v0/instances/request_logs/{iid}/', {'tail': '5000'}).get('result_url')
         for _ in range(5):
             time.sleep(2)
             try:
@@ -114,7 +114,7 @@ def rent(offer, seconds):
             'target_state': 'running', 'cancel_unavail': True,
             'onstart': (Path(__file__).parent / 'onstart.sh').read_text(encoding='utf-8'),
             'env': {'ORFEO_FACTORY': FACTORY, 'ORFEO_MAX_SECONDS': str(int(seconds)), 'ORFEO_WORK': '/root/render',
-                    'ORFEO_PARALLEL': str(max(3, min(8, int(offer['cpu_cores_effective'] // 6)))),
+                    'ORFEO_PARALLEL': str(max(3, min(10, int(offer['cpu_cores_effective'] // 6)))),
                     'ORFEO_IDLE_EXIT_MIN': '1', 'ORFEO_MAX_WAIT_MIN': '4', 'NVIDIA_DRIVER_CAPABILITIES': 'all'}}
     r = call('PUT', f'/v0/asks/{offer["id"]}/', body, tries=1)   # never repeated: a second try could rent twice
     if not r.get('success'):
@@ -125,9 +125,9 @@ def rent(offer, seconds):
 def run(a):
     if mine():
         sys.exit('a render machine is already running: use "stop" first')
-    found = offers(a.max_price)
+    found = offers(a.max_price, a.min_cores)
     if not found:
-        sys.exit(f'no suitable machine under ${a.max_price}/h right now')
+        sys.exit(f'no suitable machine with {a.min_cores}+ cores under ${a.max_price}/h right now')
     signal.signal(signal.SIGTERM, lambda *_: sys.exit('stopped'))
     ok = False
     for o in found[:a.tries]:
@@ -194,11 +194,12 @@ def main():
     p.add_argument('--budget', type=float, default=1.0, help='dollars, for the whole run')
     p.add_argument('--max-hours', type=float, default=2.0)
     p.add_argument('--max-price', type=float, default=0.45, help='dollars per hour')
+    p.add_argument('--min-cores', type=int, default=24, help='more cores render more covers at once (6 each, 10 covers at most)')
     p.add_argument('--tries', type=int, default=3, help='machines to try when one does not start')
     p.add_argument('--poll', type=float, default=15, help=argparse.SUPPRESS)
     a = p.parse_args()
     if a.command == 'offers':
-        for o in offers(a.max_price):
+        for o in offers(a.max_price, a.min_cores):
             print(f'{o["id"]}  {o["gpu_name"]:<12} {o["cpu_cores_effective"]:>5.0f} cores  ${o["dph_total"]:.3f}/h  {o["geolocation"]}')
         return 0
     if a.command == 'stop':

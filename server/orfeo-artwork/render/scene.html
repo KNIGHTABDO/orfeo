@@ -21,6 +21,19 @@ let causticsImg = null, causticsU32 = null, causticsDist = null; // precomputed 
 let back, scratch, maskC, snap, tiny, feat;   // work canvases
 let STAGE = null;             // the tall stage plate, when this canvas is tall and the scene has one
 
+// A radius that animates a hair below zero makes the canvas throw, and one bad frame loses the whole album's render.
+// Drawing nothing for that shape is what the scene's author meant.
+{
+  const proto = CanvasRenderingContext2D.prototype, noNeg = (r) => (r < 0 ? 0 : r);
+  const { arc, ellipse, arcTo, createRadialGradient } = proto;
+  proto.arc = function (x, y, r, ...a) { return arc.call(this, x, y, noNeg(r), ...a); };
+  proto.ellipse = function (x, y, rx, ry, ...a) { return ellipse.call(this, x, y, noNeg(rx), noNeg(ry), ...a); };
+  proto.arcTo = function (x1, y1, x2, y2, r) { return arcTo.call(this, x1, y1, x2, y2, noNeg(r)); };
+  proto.createRadialGradient = function (x0, y0, r0, x1, y1, r1) {
+    return createRadialGradient.call(this, x0, y0, noNeg(r0), x1, y1, noNeg(r1));
+  };
+}
+
 function canvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
 function loadImage(src) {
   return new Promise((ok, no) => { const i = new Image(); i.onload = () => ok(i); i.onerror = () => no(new Error('image ' + src)); i.src = src; });

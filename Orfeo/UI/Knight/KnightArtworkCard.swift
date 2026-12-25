@@ -25,9 +25,8 @@ struct KnightArtworkCard: View {
     }
 
     private var isPublishedVariant: Bool {
-        // `album.job` is the newest one; the published one is the job whose files are the album's own.
-        guard let shown = job?.files?.square else { return false }
-        return album?.state == "published" && album?.files?.square == shown
+        guard let job else { return false }
+        return album?.state == "published" && (album?.publishedJobId ?? album?.job?.id) == job.id
     }
 
     var body: some View {

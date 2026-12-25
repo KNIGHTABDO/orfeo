@@ -24,6 +24,8 @@ struct ArtworkFactoryClient: Sendable {
         var albumId: String
         var state: String
         var job: Job?
+        /// The variant in use (`job` is the newest one). Older factories don't send it.
+        var publishedJobId: String?
         var files: Files?
         var variants: [Job]?
     }

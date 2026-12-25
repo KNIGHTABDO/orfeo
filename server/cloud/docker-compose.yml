@@ -157,8 +157,9 @@ services:
       TASKS: "0"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+    # Only the dashboard can reach it.
     networks:
-      - orfeo-net
+      - docker-api
 
   orfeo-dashboard:
     build:
@@ -207,7 +208,11 @@ services:
       - docker-socket-proxy
     networks:
       - orfeo-net
+      - docker-api
 
 networks:
   orfeo-net:
     driver: bridge
+  docker-api:
+    driver: bridge
+    internal: true

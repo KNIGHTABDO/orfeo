@@ -9,6 +9,7 @@ import sqlite3
 import sys
 import threading
 import time
+import traceback
 import uuid
 
 from . import agy, claude, fastpath
@@ -172,23 +173,30 @@ class Store:
         with session_lock, self.slots:
             if run.stop_requested:
                 return self._end(run, "cancelled", error="stopped")
-            run.status = "running"
-            run.emit({"event": "run.started"})
-            fp = fastpath.try_handle(run.prompt, self.tools_dir, run.emit)
-            if fp is not None:
-                self._record(fp)
-                if run.stop_requested:
-                    return self._end(run, "cancelled", fp["output"], "stopped")
-                if fp["ok"]:
-                    return self._end(run, "completed", fp["output"])
-                return self._end(run, "failed", fp["output"], fp["error"])
-            res = self._answer(run)
-            self._record(res)
+            try:
+                self._run(run)
+            except Exception as e:  # a run left "running" would spin in the app until the service restarts
+                traceback.print_exc()
+                self._end(run, "failed", error=f"Knight hit an internal error: {type(e).__name__}")
+
+    def _run(self, run):
+        run.status = "running"
+        run.emit({"event": "run.started"})
+        fp = fastpath.try_handle(run.prompt, self.tools_dir, run.emit)
+        if fp is not None:
+            self._record(fp)
             if run.stop_requested:
-                return self._end(run, "cancelled", res["output"], "stopped")
-            if res["ok"]:
-                return self._end(run, "completed", res["output"])
-            self._end(run, "failed", res["output"], res["error"])
+                return self._end(run, "cancelled", fp["output"], "stopped")
+            if fp["ok"]:
+                return self._end(run, "completed", fp["output"])
+            return self._end(run, "failed", fp["output"], fp["error"])
+        res = self._answer(run)
+        self._record(res)
+        if run.stop_requested:
+            return self._end(run, "cancelled", res["output"], "stopped")
+        if res["ok"]:
+            return self._end(run, "completed", res["output"])
+        self._end(run, "failed", res["output"], res["error"])
 
     def _answer(self, run):
         """agy answers; when it is out of quota or signed out, Claude Code takes the turn instead."""
@@ -215,9 +223,12 @@ class Store:
     def _drive(self, run, driver, key, prompt):
         missed = self.missed_turns(run.session_id, driver.name)
         conv = self.conversation(key)
+        tools = tools_started(run)
         res = self._turn(run, driver, conv, with_history(prompt, missed))
         # A stale conversation id (the CLI lost it) fails fast with no text: retry once as a new conversation.
+        # Never after a timeout or once a tool ran: the second turn would add songs and run commands again.
         if (conv and not res["ok"] and not res["output"] and not run.stop_requested
+                and not res.get("timed_out") and tools_started(run) == tools
                 and (not res["saw_result"] or "No conversation found" in (res["error"] or ""))
                 and agy.blocked_for(res["error"]) is None):
             res = self._turn(run, driver, None, with_history(prompt, missed))
@@ -259,14 +270,22 @@ class Store:
         else:
             run.emit({"event": "run.failed", "error": {"message": error or "Knight failed"}})
         run.finish(status, output, error)
-        self.save(run)
-        with self.lock:
-            self.runs.pop(run.id, None)
-        self._prune()
+        try:
+            self.save(run)
+            with self.lock:
+                self.runs.pop(run.id, None)
+            self._prune()
+        except sqlite3.Error:
+            # Kept in memory, so the app can still read how it ended.
+            traceback.print_exc()
 
     def _prune(self):
         with self._db() as db:
             db.execute("delete from runs where created < ?", (time.time() - 7 * 86400,))
+
+
+def tools_started(run):
+    return sum(e.get("event") == "tool.started" for e in run.events)
 
 
 def with_history(prompt, missed):

@@ -17,41 +17,35 @@ enum KnightAddedParser {
         let addedTracks: [AddedTrack]
     }
 
-    /// Extracts added tracks from the LAST ```knight-added ... ``` block in the text and strips the block.
+    /// Extracts the added tracks of every ```knight-added ... ``` block in the text and strips the blocks.
     static func parse(_ text: String) -> ParseResult {
         let pattern = "```knight-added[\\s\\S]*?```"
         guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else {
             return ParseResult(cleanedText: text, addedTracks: [])
         }
         let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
-        guard let lastMatch = matches.last, let range = Range(lastMatch.range, in: text) else {
-            return ParseResult(cleanedText: text, addedTracks: [])
-        }
-
-        let fullBlock = String(text[range])
-
-        // Strip leading ```knight-added and trailing ```
-        var inner = fullBlock
-        if inner.hasPrefix("```knight-added") {
-            inner = String(inner.dropFirst("```knight-added".count))
-        }
-        if inner.hasSuffix("```") {
-            inner = String(inner.dropLast(3))
-        }
-        inner = inner.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !matches.isEmpty else { return ParseResult(cleanedText: text, addedTracks: []) }
 
         var tracks: [AddedTrack] = []
-        if let data = inner.data(using: .utf8) {
-            let decoder = JSONDecoder()
-            if let list = try? decoder.decode([AddedTrack].self, from: data) {
-                tracks = list
-            } else if let single = try? decoder.decode(AddedTrack.self, from: data) {
-                tracks = [single]
-            }
-        }
-
         var cleaned = text
-        cleaned.removeSubrange(range)
+        // Last block first, so the earlier ranges stay valid.
+        for match in matches.reversed() {
+            guard let range = Range(match.range, in: cleaned) else { continue }
+            let inner = String(cleaned[range].dropFirst("```knight-added".count).dropLast(3))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if let data = inner.data(using: .utf8) {
+                let decoder = JSONDecoder()
+                if let list = try? decoder.decode([AddedTrack].self, from: data) {
+                    tracks = list + tracks
+                } else if let single = try? decoder.decode(AddedTrack.self, from: data) {
+                    tracks = [single] + tracks
+                }
+            }
+            cleaned.removeSubrange(range)
+        }
+        // The same song listed twice would be two cards with one identity.
+        var seen = Set<String>()
+        tracks = tracks.filter { seen.insert($0.id).inserted }
         cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return ParseResult(cleanedText: cleaned, addedTracks: tracks)

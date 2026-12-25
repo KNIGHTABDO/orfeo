@@ -187,6 +187,8 @@ extension AppModel {
             }
             app.player.servicesDidChange()
             app.updateAutoDownloads()
+            // Import watches cut off by a quit pick up again (and register for later foregrounds).
+            if app.client != nil { ArrivalWatcher.shared.resumePendingWatches() }
         }
 
         observeSettings()

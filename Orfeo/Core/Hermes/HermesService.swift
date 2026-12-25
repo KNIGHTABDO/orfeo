@@ -33,10 +33,17 @@ final class HermesService {
     /// Bumped whenever a stream is replaced, so a dead stream that ends late can't touch the live state.
     @ObservationIgnored private var streamGeneration = 0
     @ObservationIgnored private var pendingReconnect = false
+    /// Sends stopped before the server answered with a run id: stopped as soon as it does.
+    @ObservationIgnored private var stoppedBeforeStart: Set<Int> = []
     @ObservationIgnored private var notificationTokens: [NSObjectProtocol] = []
 
     init() {
         self.client = HermesClient(settings: settings)
+        // Deleting the chat Knight is working in stops the work first, from wherever it is deleted.
+        store.willDelete = { [weak self] ids in
+            guard let self, let active = self.activeConversationId, ids.contains(active) else { return }
+            self.stopStreaming()
+        }
 
         notificationTokens.append(NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
@@ -119,6 +126,7 @@ final class HermesService {
     func stopStreaming() {
         guard isRunning else { return }
         let runIdToStop = currentRunId
+        if runIdToStop == nil { stoppedBeforeStart.insert(streamGeneration) }
         streamGeneration += 1 // the cancelled stream must not clear the state of a run started right after
         streamingTask?.cancel()
         streamingTask = nil
@@ -222,10 +230,12 @@ final class HermesService {
         isRunning = true
         currentStreamingText = ""
         activeToolSteps = []
+        currentRunId = nil
 
         // A run still streaming (an inline notification reply can arrive mid-run) stays "running" in the store
         // and is settled by recovery; its cancelled stream must not touch the new run's live state.
         streamGeneration += 1
+        let sendGeneration = streamGeneration
         streamingTask?.cancel()
         streamingTask = Task {
             do {
@@ -233,9 +243,21 @@ final class HermesService {
                 defer { self.endBackgroundTask() }
 
                 await self.client.update(baseURL: self.settings.baseURL, apiKey: self.settings.apiKey)
-                let runResponse = try await self.client.startRun(conversationId: conversationId, input: trimmed)
-                let runId = runResponse.runId
-                self.currentRunId = runId
+                // Not cancelled with this task: the server may already have the request, and Stop needs its id.
+                let client = self.client
+                let start = Task { try await client.startRun(conversationId: conversationId, input: trimmed) }
+                let runId = try await start.value.runId
+                if self.stoppedBeforeStart.remove(sendGeneration) != nil {
+                    do {
+                        try await self.client.stopRun(runId: runId)
+                    } catch {
+                        Log.app.warning("stopRun failed for \(runId): \(error)")
+                    }
+                    return
+                }
+                // Replaced by a newer message: keep this one "running" for recovery, leave the live state alone.
+                let replaced = sendGeneration != self.streamGeneration
+                if !replaced { self.currentRunId = runId }
 
                 // Persist assistant message immediately with runId and "running" status
                 let assistantMessageId = UUID().uuidString
@@ -258,6 +280,7 @@ final class HermesService {
                 }
 
                 // Consume events from SSE
+                if replaced { return }
                 await self.consumeEvents(
                     runId: runId,
                     conversationId: conversationId,
@@ -270,6 +293,10 @@ final class HermesService {
             } catch is CancellationError {
                 // Cancelled
             } catch {
+                if self.stoppedBeforeStart.remove(sendGeneration) != nil || sendGeneration != self.streamGeneration {
+                    Log.api.info("Hermes startRun failed after the send was replaced: \(error.localizedDescription)")
+                    return
+                }
                 if self.isBackgrounded {
                     Log.api.info("Hermes startRun failed while in background: \(error.localizedDescription)")
                 } else {
@@ -319,83 +346,65 @@ final class HermesService {
         self.activeToolSteps = []
         self.currentRunId = runId
 
-        do {
-            let stream = await self.client.events(runId: runId)
-            var finalFullText: String? = nil
-            var serverError: String?
-
-            for try await event in stream {
-                try Task.checkCancellation()
-                switch event {
-                case .textDelta(let delta):
-                    self.currentStreamingText += delta
-                case .toolStarted(let id, let name, let argumentsJSON):
-                    let info = ToolStepLabel.label(for: name, argumentsJSON: argumentsJSON)
-                    let step = ToolStep(
-                        id: id,
-                        name: name,
-                        argumentsJSON: argumentsJSON,
-                        label: info.label,
-                        systemImage: info.systemImage,
-                        isRunning: true
-                    )
-                    if let idx = self.activeToolSteps.firstIndex(where: { $0.id == id }) {
-                        self.activeToolSteps[idx] = step
-                    } else {
-                        self.activeToolSteps.append(step)
+        var attempt = 0
+        while true {
+            var outcome: RunOutcome?
+            // A re-attached stream replays from the start: drop the old copy when the first event arrives.
+            var replaying = attempt > 0
+            do {
+                for try await event in await self.client.events(runId: runId) {
+                    try Task.checkCancellation()
+                    if replaying {
+                        replaying = false
+                        self.currentStreamingText = ""
+                        self.activeToolSteps = []
                     }
-                case .toolFinished(let id, let failed):
-                    if let index = self.activeToolSteps.firstIndex(where: { $0.id == id }) {
-                        self.activeToolSteps[index].isRunning = false
-                        self.activeToolSteps[index].failed = failed
-                    }
-                case .completed(let fullText):
-                    finalFullText = fullText
-                case .failed(let error):
-                    serverError = error
-                    if self.currentStreamingText.isEmpty {
-                        self.currentStreamingText = "Error: \(error)"
-                    } else {
-                        self.currentStreamingText += "\n\n*(Error: \(error))*"
+                    switch event {
+                    case .textDelta(let delta):
+                        self.currentStreamingText += delta
+                    case .toolStarted(let id, let name, let argumentsJSON):
+                        Self.upsertStep(&self.activeToolSteps, id: id, name: name, argumentsJSON: argumentsJSON)
+                    case .toolFinished(let id, let failed):
+                        Self.finishStep(&self.activeToolSteps, id: id, failed: failed)
+                    case .completed(let fullText):
+                        outcome = .completed(fullText)
+                    case .cancelled(let fullText):
+                        outcome = .cancelled(fullText)
+                    case .failed(let error):
+                        outcome = .failed(error)
                     }
                 }
+            } catch is CancellationError {
+                break
+            } catch {
+                Log.api.info("Hermes stream broke: \(error.localizedDescription)")
             }
-
             // A replaced stream that ends late must not finish the message with partial text.
-            guard generation == streamGeneration, !Task.isCancelled else { return }
-            if let serverError, finalFullText == nil {
-                markFailed(conversationId: conversationId, messageId: messageId,
-                           text: self.currentStreamingText, steps: self.activeToolSteps)
-                notifyReply(conversationId: conversationId, text: serverError, failed: true)
-                clearLiveState()
-                return
+            guard generation == streamGeneration, !Task.isCancelled else { break }
+
+            if outcome == nil {
+                // No verdict in the stream: a dropped connection is not a failed answer. Ask the server.
+                do {
+                    let status = try await client.runStatus(runId: runId)
+                    outcome = RunOutcome(status, partial: currentStreamingText)
+                } catch HermesError.runNotFound {
+                    outcome = .failed("Knight no longer has this request. Ask again.")
+                } catch {
+                    Log.api.info("Hermes run status unavailable: \(error.localizedDescription)")
+                }
+                guard generation == streamGeneration, !Task.isCancelled else { break }
             }
-            let rawText = finalFullText ?? self.currentStreamingText
-            await self.handleRunCompleted(
-                conversationId: conversationId,
-                messageId: messageId,
-                rawText: rawText,
-                steps: self.activeToolSteps,
-                app: app,
-                library: library,
-                artwork: artwork,
-                ui: ui
-            )
-        } catch is CancellationError {
-            // Cancelled
-        } catch {
-            if generation != streamGeneration || Task.isCancelled {
-                return
-            } else if self.isBackgrounded {
-                Log.api.info("Hermes stream died quietly in background: \(error.localizedDescription)")
-            } else {
-                let partial = self.currentStreamingText
-                markFailed(conversationId: conversationId, messageId: messageId,
-                           text: partial.isEmpty ? "Error: \(error.localizedDescription)"
-                               : partial + "\n\n*(Error: \(error.localizedDescription))*",
-                           steps: self.activeToolSteps)
-                notifyReply(conversationId: conversationId, text: error.localizedDescription, failed: true)
+            if let outcome {
+                await finish(outcome, conversationId: conversationId, messageId: messageId, steps: self.activeToolSteps,
+                             partial: self.currentStreamingText, app: app, library: library, artwork: artwork, ui: ui)
+                break
             }
+            // Still running: the message stays "running"; in the background, or after a long outage,
+            // recovery takes it up again later.
+            attempt += 1
+            guard !isBackgrounded, attempt <= 30 else { break }
+            do { try await Task.sleep(for: .seconds(min(attempt * 2, 15))) } catch { break }
+            guard generation == streamGeneration else { break }
         }
 
         if generation == streamGeneration, self.activeConversationId == conversationId {
@@ -403,14 +412,90 @@ final class HermesService {
         }
     }
 
-    private func markFailed(conversationId: String, messageId: String, text: String, steps: [ToolStep]) {
+    /// How a run ended.
+    private enum RunOutcome {
+        case completed(String)
+        case cancelled(String)
+        case failed(String)
+
+        /// Nil while the run is still going.
+        init?(_ status: RunStatusResponse, partial: String) {
+            let output = status.output.flatMap { $0.isEmpty ? nil : $0 } ?? partial
+            if status.isCompleted {
+                self = .completed(output)
+            } else if status.status == "cancelled" {
+                self = .cancelled(output)
+            } else if status.status == "failed" {
+                self = .failed(output.isEmpty ? "Knight couldn’t finish. Try again." : output)
+            } else {
+                return nil
+            }
+        }
+    }
+
+    private static func upsertStep(_ steps: inout [ToolStep], id: String, name: String, argumentsJSON: String) {
+        let info = ToolStepLabel.label(for: name, argumentsJSON: argumentsJSON)
+        let step = ToolStep(id: id, name: name, argumentsJSON: argumentsJSON, label: info.label,
+                            systemImage: info.systemImage, isRunning: true)
+        if let index = steps.firstIndex(where: { $0.id == id }) {
+            steps[index] = step
+        } else {
+            steps.append(step)
+        }
+    }
+
+    private static func finishStep(_ steps: inout [ToolStep], id: String, failed: Bool) {
+        guard let index = steps.firstIndex(where: { $0.id == id }) else { return }
+        steps[index].isRunning = false
+        steps[index].failed = failed
+    }
+
+    /// Writes a run's verdict into its message.
+    private func finish(_ outcome: RunOutcome, conversationId: String, messageId: String, steps: [ToolStep],
+                        partial: String, app: AppModel?, library: LibraryRepository?,
+                        artwork: AnimatedArtworkService?, ui: UIState?) async {
+        switch outcome {
+        case .completed(let text):
+            await handleRunCompleted(conversationId: conversationId, messageId: messageId, rawText: text, steps: steps,
+                                     app: app, library: library, artwork: artwork, ui: ui)
+        case .cancelled(let text):
+            markEnded(conversationId: conversationId, messageId: messageId,
+                      text: text.isEmpty ? "Stopped." : text + "\n\n*(Stopped)*", steps: steps, status: "stopped")
+        case .failed(let error):
+            let text = partial.isEmpty || partial == error ? "Error: \(error)" : partial + "\n\n*(Error: \(error))*"
+            markEnded(conversationId: conversationId, messageId: messageId, text: text, steps: steps, status: "failed")
+            notifyReply(conversationId: conversationId, text: error, failed: true)
+        }
+    }
+
+    private func markEnded(conversationId: String, messageId: String, text: String, steps: [ToolStep], status: String) {
         guard var convo = store.conversation(for: conversationId),
               let index = convo.messages.firstIndex(where: { $0.id == messageId }) else { return }
         convo.messages[index].text = text
-        convo.messages[index].status = "failed"
+        convo.messages[index].status = status
         convo.messages[index].toolSteps = steps.map { var s = $0; s.isRunning = false; return s }
         convo.updatedAt = Date()
         store.save(convo)
+    }
+
+    /// The tool steps of a finished run, which recovery never saw live.
+    private func replayedSteps(runId: String) async -> [ToolStep] {
+        var steps: [ToolStep] = []
+        do {
+            for try await event in await client.events(runId: runId) {
+                switch event {
+                case .toolStarted(let id, let name, let argumentsJSON):
+                    Self.upsertStep(&steps, id: id, name: name, argumentsJSON: argumentsJSON)
+                case .toolFinished(let id, let failed):
+                    Self.finishStep(&steps, id: id, failed: failed)
+                case .textDelta, .completed, .cancelled, .failed:
+                    break
+                }
+            }
+        } catch {
+            Log.api.info("Hermes: no replay for \(runId): \(error.localizedDescription)")
+        }
+        return steps
     }
 
     /// `streamingTask` is kept after a run ends, so liveness comes from the live state, not the task handle.
@@ -580,27 +665,12 @@ final class HermesService {
 
             do {
                 let status = try await runStatusRetrying(runId: target.runId)
-                if status.isCompleted {
-                    let finalText = status.output ?? target.existingText
-                    await handleRunCompleted(
-                        conversationId: target.conversationId,
-                        messageId: target.messageId,
-                        rawText: finalText,
-                        steps: target.existingSteps,
-                        app: self.app,
-                        library: self.library,
-                        artwork: self.artwork,
-                        ui: self.ui
-                    )
-                } else if status.status == "failed" {
-                    if var updatedConvo = store.conversation(for: target.conversationId),
-                       let msgIdx = updatedConvo.messages.firstIndex(where: { $0.id == target.messageId }) {
-                        updatedConvo.messages[msgIdx].status = "failed"
-                        updatedConvo.messages[msgIdx].text = status.output ?? (target.existingText.isEmpty ? "Run failed" : target.existingText)
-                        updatedConvo.messages[msgIdx].toolSteps = target.existingSteps.map { var s = $0; s.isRunning = false; return s }
-                        store.save(updatedConvo)
-                    }
-                    notifyReply(conversationId: target.conversationId, text: status.output ?? "", failed: true)
+                if let outcome = RunOutcome(status, partial: target.existingText) {
+                    let steps = target.existingSteps.isEmpty
+                        ? await replayedSteps(runId: target.runId) : target.existingSteps
+                    await finish(outcome, conversationId: target.conversationId, messageId: target.messageId,
+                                 steps: steps, partial: target.existingText, app: self.app, library: self.library,
+                                 artwork: self.artwork, ui: self.ui)
                     if currentRunId == target.runId { clearLiveState() }
                 } else {
                     // Never steal the stream of another run that's alive.
@@ -621,6 +691,12 @@ final class HermesService {
                         )
                     }
                 }
+            } catch HermesError.runNotFound {
+                markEnded(conversationId: target.conversationId, messageId: target.messageId,
+                          text: target.existingText.isEmpty ? "Knight no longer has this request. Ask again."
+                              : target.existingText,
+                          steps: target.existingSteps, status: "failed")
+                if currentRunId == target.runId { clearLiveState() }
             } catch {
                 // Message stays "running"; the chat and imports retry recovery until the server answers.
                 Log.api.warning("Hermes: Failed to check run status for \(target.runId): \(error.localizedDescription)")
@@ -635,6 +711,8 @@ final class HermesService {
         while true {
             do {
                 return try await client.runStatus(runId: runId)
+            } catch HermesError.runNotFound {
+                throw HermesError.runNotFound
             } catch {
                 attempt += 1
                 guard attempt < 4 else { throw error }

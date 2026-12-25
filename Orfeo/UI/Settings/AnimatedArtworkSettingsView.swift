@@ -101,6 +101,7 @@ struct AnimatedArtworkSettingsView: View {
             let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
             _ = try await OrfeoArtworkAPI.redo(app.client, albumId: albumId, note: trimmed.isEmpty ? nil : trimmed)
             note = ""
+            await app.artwork.refresh(albumId: albumId)
             ui.showToast("New art is on the way")
             await load()
         } catch {

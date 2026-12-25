@@ -8,6 +8,8 @@ enum HLSArtwork {
     enum SearchOutcome {
         case found(square: URL?, tall: URL?)
         case miss
+        /// The mirror answered with art of a different artist.
+        case otherArtist
         case transient
     }
 
@@ -17,24 +19,43 @@ enum HLSArtwork {
 
     // MARK: Search
 
-    static func search(artist: String, album: String) async -> SearchOutcome {
+    /// `expecting` is the song's full artist credit: the mirror matches loosely, so its answer is checked against it.
+    static func search(artist: String, album: String, expecting: String) async -> SearchOutcome {
         guard var comps = URLComponents(string: "https://artwork.m8tec.top/api/v1/artwork/search") else { return .transient }
         comps.queryItems = [URLQueryItem(name: "artist", value: artist), URLQueryItem(name: "album", value: album)]
         guard let url = comps.url else { return .transient }
         do {
             let (data, resp) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 20))
             guard let http = resp as? HTTPURLResponse else { return .transient }
-            if (500...599).contains(http.statusCode) { return .transient }
-            guard http.statusCode == 200 else { return .miss }
-            struct Reply: Decodable { var url: String?; var url_tall: String? }
+            // Only these say "no art"; a rate limit or any server trouble says nothing.
+            if http.statusCode == 404 || http.statusCode == 400 { return .miss }
+            guard http.statusCode == 200 else { return .transient }
+            struct Reply: Decodable { var url: String?; var url_tall: String?; var artist: String? }
             guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else { return .miss }
             let square = reply.url.flatMap { $0.isEmpty ? nil : URL(string: $0) }
             let tall = reply.url_tall.flatMap { $0.isEmpty ? nil : URL(string: $0) }
             if square == nil && tall == nil { return .miss }
+            if let answered = reply.artist, !sharesArtist(answered, expecting) { return .otherArtist }
             return .found(square: square, tall: tall)
         } catch {
             return .transient
         }
+    }
+
+    /// Whether two artist credits have at least one name in common.
+    static func sharesArtist(_ first: String, _ second: String) -> Bool {
+        func names(_ credit: String) -> Set<String> {
+            let separators = "\\s*(;|,|/|&|\\+|\\sfeat\\.?\\s|\\sft\\.?\\s|\\sfeaturing\\s|\\sx\\s|\\swith\\s|\\sand\\s|\\svs\\.?\\s)\\s*"
+            let split = credit.replacingOccurrences(of: separators, with: "\n", options: [.regularExpression, .caseInsensitive])
+            return Set((split.components(separatedBy: "\n") + [credit]).map { name in
+                var folded = name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+                if folded.hasPrefix("the ") { folded.removeFirst(4) }
+                return folded.filter { $0.isLetter || $0.isNumber }
+            }.filter { !$0.isEmpty })
+        }
+        let a = names(first), b = names(second)
+        // Names made of symbols only cannot be compared: don't reject on them.
+        return a.isEmpty || b.isEmpty || !a.isDisjoint(with: b)
     }
 
     // MARK: Download

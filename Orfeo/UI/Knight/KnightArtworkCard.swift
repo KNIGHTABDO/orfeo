@@ -25,8 +25,9 @@ struct KnightArtworkCard: View {
     }
 
     private var isPublishedVariant: Bool {
-        guard let job else { return false }
-        return album?.state == "published" && album?.job?.id == job.id
+        // `album.job` is the newest one; the published one is the job whose files are the album's own.
+        guard let shown = job?.files?.square else { return false }
+        return album?.state == "published" && album?.files?.square == shown
     }
 
     var body: some View {
@@ -77,7 +78,8 @@ struct KnightArtworkCard: View {
     @ViewBuilder private var statusLine: some View {
         let state = job?.state ?? ref.state ?? "new"
         if Self.finished.contains(state) || album?.state == "apple" {
-            Label(Self.title(for: album?.state == "apple" ? "apple" : state),
+            Label(state == "published" && !isPublishedVariant && album?.state != "apple"
+                      ? "Ready" : Self.title(for: album?.state == "apple" ? "apple" : state),
                   systemImage: state == "published" || album?.state == "apple" ? "checkmark.circle.fill" : "exclamationmark.triangle")
                 .font(.caption)
                 .foregroundStyle(state == "published" || album?.state == "apple" ? Color.accentColor : Theme.secondaryLabel)
@@ -128,9 +130,14 @@ struct KnightArtworkCard: View {
 
     /// Refreshes every 6 s until the followed variant is finished; a finished card stays still.
     private func poll() async {
+        var waited = false
         while !Task.isCancelled {
             await refresh()
-            if let state = job?.state, Self.finished.contains(state) || album?.state == "apple" { return }
+            if let state = job?.state, Self.finished.contains(state) || album?.state == "apple" {
+                if waited, state == "published" { await app.artwork.refresh(albumId: ref.albumId) }
+                return
+            }
+            waited = true
             try? await Task.sleep(for: .seconds(6))
         }
     }
@@ -155,6 +162,7 @@ struct KnightArtworkCard: View {
         do {
             album = try await factory.use(albumId: ref.albumId, jobId: job.id)
             errorText = nil
+            await app.artwork.refresh(albumId: ref.albumId)
         } catch {
             errorText = error.localizedDescription
             Log.artwork.error("Using artwork variant \(job.id) failed: \(error.localizedDescription)")
@@ -171,6 +179,7 @@ struct KnightArtworkCard: View {
             let newJob = try await factory.redo(albumId: ref.albumId, note: note)
             trackedJobId = newJob.id
             errorText = nil
+            await app.artwork.refresh(albumId: ref.albumId)
         } catch {
             errorText = error.localizedDescription
             Log.artwork.error("Artwork redo for \(ref.albumId) failed: \(error.localizedDescription)")

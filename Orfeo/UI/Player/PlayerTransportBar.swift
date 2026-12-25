@@ -85,7 +85,9 @@ struct PlayerTransportBar: View {
                 ForEach(SleepTimer.presetMinutes, id: \.self) { minutes in
                     Button("\(minutes) Minutes") { player.sleepTimer.start(minutes: minutes) }
                 }
-                Button("End of Song") { player.sleepTimer.startEndOfSong() }
+                if player.duration > 0 {      // a live stream has no end
+                    Button("End of Song") { player.sleepTimer.startEndOfSong() }
+                }
                 Button("Off") { player.sleepTimer.cancel() }
                 Button("Cancel", role: .cancel) {}
             }

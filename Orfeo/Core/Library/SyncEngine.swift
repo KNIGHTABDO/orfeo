@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 
@@ -89,6 +90,8 @@ actor SyncEngine {
             var libraryPassRan = false
             if requiresFullPass {
                 Log.sync.info("running full library pass (force=\(force), initial=\(isInitial), fullDue=\(isFullDue))")
+                // Albums are stored before their songs: a pass cut off halfway must run again in full.
+                await database.setStateValue("0", for: SyncKey.lastFullLibrarySync)
                 try await syncLibrary(client: client)
                 let now = Date().timeIntervalSince1970
                 await database.setStateValue(scanToken, for: SyncKey.lastScan)
@@ -181,7 +184,14 @@ actor SyncEngine {
             let progress = expectedSongs > 0 ? Double(songIds.count) / Double(max(expectedSongs, songIds.count)) : 0.5
             await self.status.update(phase: "Syncing songs… \(songIds.count)", fraction: 0.3 + 0.6 * progress)
         })
-        if guardSweep(seen: songIds.count, expected: expectedSongs, what: "songs") {
+        // Albums count files that have gone missing on the server, search does not: two full passes that see
+        // exactly the same songs are as good as a matching count.
+        let digest = SHA256.hash(data: Data(songIds.sorted().joined(separator: "\n").utf8))
+            .map { String(format: "%02x", $0) }.joined()
+        let previous = await database.stateValue(SyncKey.songSweepCandidate)
+        await database.setStateValue(digest, for: SyncKey.songSweepCandidate)
+        let repeated = previous == digest && songIds.count * 2 >= expectedSongs && !songIds.isEmpty
+        if repeated || guardSweep(seen: songIds.count, expected: expectedSongs, what: "songs") {
             let removed = try await sweep("song", keeping: songIds)
             Log.sync.info("songs: \(songIds.count) (removed \(removed))")
         }
@@ -212,8 +222,10 @@ actor SyncEngine {
             let pageChanged = page.filter { isAlbumContentChanged(new: $0, old: storedById[$0.id]) }
             changedAlbums.append(contentsOf: pageChanged)
 
+            // A changed album's row is what marks it done, so it is written together with its songs below.
+            let pending = Set(pageChanged.map(\.id))
             try await self.database.pool.write { db in
-                _ = try writeChanged(page, in: db, same: sameAlbum)
+                _ = try writeChanged(page.filter { !pending.contains($0.id) }, in: db, same: sameAlbum)
             }
             albumIds.formUnion(page.map(\.id))
             let progress = expectedAlbums > 0 ? Double(albumIds.count) / Double(max(expectedAlbums, albumIds.count)) : 0.5
@@ -249,7 +261,10 @@ actor SyncEngine {
                     for try await r in group { out.append(r) }
                     return out
                 }
+                let fetched = Set(results.map(\.0.id))
+                let rows = batch.filter { fetched.contains($0.id) }
                 try await database.pool.write { db in
+                    _ = try writeChanged(rows, in: db, same: sameAlbum)
                     for (album, songs) in results {
                         _ = try writeChanged(songs, in: db, same: sameSong)
                         try populateKeepIds(db, keeping: Set(songs.map(\.id)))
@@ -381,8 +396,15 @@ actor SyncEngine {
             return out
         }
 
+        let stale = remote.filter { p in
+            guard let l = local[p.id] else { return true }
+            return !sameInstant(l.changed, p.changed) || l.songCount != p.songCount || (entryCounts[p.id] ?? 0) != (p.songCount ?? 0)
+        }
+        // A stale playlist's row is written with its entries (storePlaylist), or it would look up to date
+        // after a failed fetch.
+        let staleIds = Set(stale.map(\.id))
         try await database.pool.write { db in
-            _ = try writeChanged(remote, in: db, same: samePlaylist)
+            _ = try writeChanged(remote.filter { !staleIds.contains($0.id) }, in: db, same: samePlaylist)
         }
         let removedPlaylists = try await sweep("playlist", keeping: Set(remote.map(\.id)))
         if removedPlaylists > 0 {
@@ -391,10 +413,6 @@ actor SyncEngine {
             }
         }
 
-        let stale = remote.filter { p in
-            guard let l = local[p.id] else { return true }
-            return !sameInstant(l.changed, p.changed) || l.songCount != p.songCount || (entryCounts[p.id] ?? 0) != (p.songCount ?? 0)
-        }
         for batch in stale.chunked(into: 4) {
             try Task.checkCancellation()
             let results = try await withThrowingTaskGroup(of: (Playlist, [Song]).self) { group in

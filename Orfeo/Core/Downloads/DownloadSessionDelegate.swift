@@ -45,7 +45,15 @@ final class DownloadSessionDelegate: NSObject, URLSessionDownloadDelegate, @unch
         var stagedPath: String?
         let http = downloadTask.response as? HTTPURLResponse
         let mime = http?.mimeType?.lowercased() ?? ""
-        if http?.statusCode != 200 {
+        // A resumed transfer ends with 206; iOS still hands over the whole file, which the total length proves.
+        let complete: Bool = {
+            guard http?.statusCode == 206,
+                  let total = http?.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last.flatMap({ Int($0) }),
+                  let size = try? FileManager.default.attributesOfItem(atPath: location.path)[.size] as? NSNumber
+            else { return false }
+            return size.intValue == total
+        }()
+        if http?.statusCode != 200, !complete {
             failure = "Server returned status \(http?.statusCode ?? 0)"
             failureCode = http?.statusCode
         } else if mime.contains("json") || mime.contains("xml") || mime.hasPrefix("text") {

@@ -122,9 +122,11 @@ struct PlayerBottomBar: View {
                         }
                     }
 
-                    Button("End of Song") {
-                        Haptics.impact(.light)
-                        player.sleepTimer.startEndOfSong()
+                    if player.duration > 0 {      // a live stream has no end
+                        Button("End of Song") {
+                            Haptics.impact(.light)
+                            player.sleepTimer.startEndOfSong()
+                        }
                     }
 
                     if player.sleepTimer.isActive {

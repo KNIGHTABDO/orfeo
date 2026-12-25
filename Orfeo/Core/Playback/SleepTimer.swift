@@ -77,6 +77,11 @@ final class SleepTimer {
         case .duration:
             left = max((deadline ?? Date()).timeIntervalSinceNow, 0)
         case .endOfSong:
+            // Radio started after "End of Song" was chosen: there is no end to fade towards.
+            guard player.duration > 0 else {
+                player.setSleepFade(1)
+                return
+            }
             left = max(player.duration - player.currentTime, 0)
         }
         let rounded = left.rounded(.up)

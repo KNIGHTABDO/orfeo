@@ -23,6 +23,7 @@ final class ArrivalWatcher {
     weak var artwork: AnimatedArtworkService?
     weak var ui: UIState?
     weak var hermes: HermesService?
+    var isWatching: Bool { !activeTasks.isEmpty }
 
     private init() {
         NotificationCenter.default.addObserver(
@@ -306,13 +307,19 @@ final class ArrivalWatcher {
         if Task.isCancelled { return }
 
         // 4. Retry steps 2–3 every 5s up to 3 minutes total
+        // Always at least once: the three minutes also pass while the app is suspended or closed.
         let totalTimeout: TimeInterval = 180
-        while Date().timeIntervalSince(watchStart) < totalTimeout {
+        // Knight downloads before it replies, and the reply may be read hours later.
+        let asked = hermes.store.conversation(for: conversationId)?.messages.first { $0.id == messageId }?.date ?? watchStart
+        let since = min(asked, watchStart).addingTimeInterval(-30 * 60)
+        var looked = false
+        repeat {
             if Task.isCancelled { return }
 
             // Step 2: await app.refresh(force: true) so local DB definitely re-reads library
             Log.sync.info("ArrivalWatcher [\(messageId)]: Running app.refresh(force: true)...")
             let refreshResult = await app.refresh(force: true)
+            looked = looked || refreshResult
             Log.sync.info("ArrivalWatcher [\(messageId)]: app.refresh(force: true) completed: \(refreshResult)")
 
             if Task.isCancelled { return }
@@ -323,8 +330,6 @@ final class ArrivalWatcher {
                 Log.sync.info("ArrivalWatcher [\(messageId)]: Matching track '\(track.title)' by '\(track.artist)' in local DB...")
 
                 var matchedSong: Song?
-                // Knight downloads before it replies, so allow songs added a while before the watch began.
-                let since = watchStart.addingTimeInterval(-30 * 60)
                 if let database = library.database {
                     matchedSong = await searchDatabase(database: database, for: track, since: since)
                 }
@@ -374,16 +379,19 @@ final class ArrivalWatcher {
                 return
             }
 
+            guard Date().timeIntervalSince(watchStart) < totalTimeout else { break }
             Log.sync.info("ArrivalWatcher [\(messageId)]: \(remainingTracks.count) track(s) remaining. Sleeping 5s before next retry...")
             try? await Task.sleep(nanoseconds: 5_000_000_000)
-        }
+        } while true
 
         // Timeout reached (3 minutes total)
         if !remainingTracks.isEmpty {
             Log.sync.warning("ArrivalWatcher [\(messageId)]: Timed out after 3 minutes with \(remainingTracks.count) track(s) missing")
+            activeTasks[messageId] = nil
+            // Nothing could be checked (no connection): the watch stays saved for the next time the app opens.
+            if !looked, Date().timeIntervalSince(watchStart) < 86_400 { return }
             hermes.importStatus[messageId] = "Not found yet"
             removePendingWatch(messageId: messageId)
-            activeTasks[messageId] = nil
         }
     }
 
@@ -445,13 +453,6 @@ final class ArrivalWatcher {
 
         for watchItem in pending {
             if activeTasks[watchItem.messageId] != nil {
-                continue
-            }
-
-            if Date().timeIntervalSince(watchItem.startedAt) >= 180 {
-                Log.sync.info("ArrivalWatcher: Watch for message \(watchItem.messageId) timed out while inactive")
-                hermes.importStatus[watchItem.messageId] = "Not found yet"
-                removePendingWatch(messageId: watchItem.messageId)
                 continue
             }
 

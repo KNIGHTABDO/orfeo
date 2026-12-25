@@ -28,6 +28,10 @@ struct KnightMessage: Codable, Hashable, Identifiable, Sendable {
     var status: String? = nil
     /// Optional so conversations saved before animated covers still decode.
     var artworkJobs: [ArtworkJobRef]? = nil
+    /// The server has not confirmed it got the question yet: it is sent again (same run id) until it does.
+    var unsent: Bool? = nil
+    /// A job of the import queue, which follows it without streaming.
+    var isJob: Bool? = nil
 }
 
 struct KnightConversation: Codable, Hashable, Identifiable, Sendable {

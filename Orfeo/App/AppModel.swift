@@ -173,11 +173,15 @@ final class AppModel {
         let activation = accountActivation
         await reresolveAddress()
         guard network.isConnected, activation == accountActivation, !Task.isCancelled else { return false }
-        return await withTaskCancellationHandler {
+        let synced = await withTaskCancellationHandler {
             await engine.sync()
         } onCancel: {
             Task { await engine.cancel() }
         }
+        if !Task.isCancelled {
+            await hermes.recoverRunningMessages(reconnecting: UIApplication.shared.applicationState != .active)
+        }
+        return synced
     }
 
     func cancelBackgroundSync() {

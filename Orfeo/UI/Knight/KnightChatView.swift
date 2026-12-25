@@ -166,6 +166,7 @@ struct KnightChatView: View {
             if AppNotifications.shared.visibleConversationId == conversationId {
                 AppNotifications.shared.visibleConversationId = nil
             }
+            hermes.stopWatchingJob(in: conversationId)
             dictation.stop()
             if resumeAfterDictation { player.resume(); resumeAfterDictation = false }
             newChatId = "km-\(UUID().uuidString.lowercased())"

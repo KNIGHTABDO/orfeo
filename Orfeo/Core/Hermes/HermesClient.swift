@@ -10,9 +10,18 @@ enum HermesEvent: Sendable, Equatable {
     case failed(String)
 }
 
-enum HermesError: Error {
+enum HermesError: LocalizedError {
     /// The server no longer knows the run (runs are pruned after a week).
     case runNotFound
+    /// The server answered and said no: sending the same thing again won't help.
+    case refused(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .runNotFound: "Knight no longer has this request."
+        case .refused(let message): message
+        }
+    }
 }
 
 struct RunStartResponse: Codable, Sendable {
@@ -24,10 +33,33 @@ struct RunStartResponse: Codable, Sendable {
 
 typealias StartRunResponse = RunStartResponse
 
-struct RunStatusResponse: Codable, Sendable {
+struct RunStatusResponse: Decodable, Sendable {
+    struct Step: Decodable, Sendable {
+        let name: String
+        let preview: String?
+    }
+
+    let id: String?
     let status: String?
     let completed: Bool?
     let output: String?
+    /// Why a run failed.
+    let error: String?
+    /// The latest tool call of a run that is still going.
+    let step: Step?
+
+    private enum CodingKeys: String, CodingKey { case id = "run_id", status, completed, output, error, step }
+
+    /// Lenient: another Hermes may send these in a different shape, and only the status matters.
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try? values.decode(String.self, forKey: .id)
+        status = try? values.decode(String.self, forKey: .status)
+        completed = try? values.decode(Bool.self, forKey: .completed)
+        output = try? values.decode(String.self, forKey: .output)
+        error = try? values.decode(String.self, forKey: .error)
+        step = try? values.decode(Step.self, forKey: .step)
+    }
 
     /// `completed` only says the run is over, so failed and stopped runs set it too.
     var isCompleted: Bool {
@@ -111,13 +143,16 @@ actor HermesClient {
 
     // MARK: - Durable Runs API
 
-    func startRun(conversationId: String, input: String) async throws -> RunStartResponse {
+    /// `runId` is this message's own id: sending it twice is safe, the server keeps one run per id. `background` runs
+    /// have their own places on the server, so they never hold up a chat.
+    func startRun(conversationId: String, input: String, runId: String, background: Bool) async throws -> RunStartResponse {
         guard let baseURL = baseURL else {
             throw URLError(.badURL)
         }
         let url = baseURL.appendingPathComponent("v1").appendingPathComponent("runs")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        request.timeoutInterval = 20    // the server answers at once and works afterwards
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
 
@@ -127,7 +162,9 @@ actor HermesClient {
         let payload: [String: Any] = [
             "model": "hermes-knight",
             "input": prefixedInput,
-            "session_id": conversationId
+            "session_id": conversationId,
+            "run_id": runId,
+            "background": background
         ]
         request.httpBody = try JSONSerialization.data(withJSONObject: payload)
 
@@ -138,7 +175,9 @@ actor HermesClient {
         guard (200...299).contains(httpResponse.statusCode) else {
             let code = httpResponse.statusCode
             let errStr = String(data: data, encoding: .utf8) ?? "Server returned status \(code)"
-            throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "Start run failed (\(code)): \(errStr)"])
+            // 5xx comes from the proxy while the server restarts: worth another try.
+            guard code >= 500 else { throw HermesError.refused("Knight refused this (\(code)): \(errStr)") }
+            throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "Knight's server isn't answering (\(code))."])
         }
         return try JSONDecoder().decode(RunStartResponse.self, from: data)
     }
@@ -150,6 +189,7 @@ actor HermesClient {
         let url = baseURL.appendingPathComponent("v1").appendingPathComponent("runs").appendingPathComponent(runId)
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
+        request.timeoutInterval = 20
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
 
         let (data, response) = try await session.data(for: request)
@@ -163,6 +203,30 @@ actor HermesClient {
             throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "Run status failed (\(code)): \(errStr)"])
         }
         return try JSONDecoder().decode(RunStatusResponse.self, from: data)
+    }
+
+    /// The runs the server still knows, by id.
+    func runStatuses(ids: [String]) async throws -> [String: RunStatusResponse] {
+        guard let baseURL else { throw URLError(.badURL) }
+        if ids.count == 1 {
+            do { return [ids[0]: try await runStatus(runId: ids[0])] } catch HermesError.runNotFound { return [:] }
+        }
+        struct Answer: Decodable { let runs: [RunStatusResponse] }
+        var found: [String: RunStatusResponse] = [:]
+        for start in stride(from: 0, to: ids.count, by: 50) {
+            let part = ids[start..<min(start + 50, ids.count)]
+            let url = baseURL.appendingPathComponent("v1/runs")
+                .appending(queryItems: [URLQueryItem(name: "ids", value: part.joined(separator: ","))])
+            var request = URLRequest(url: url, timeoutInterval: 20)
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await session.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? -1
+            guard (200...299).contains(code) else {
+                throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: "Run status failed (\(code))"])
+            }
+            for run in try JSONDecoder().decode(Answer.self, from: data).runs { run.id.map { found[$0] = run } }
+        }
+        return found
     }
 
     func stopRun(runId: String) async throws {

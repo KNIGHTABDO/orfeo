@@ -99,6 +99,12 @@ def normalize_text(value: str) -> str:
     return SPACE_RE.sub(" ", text).strip()
 
 
+def version_words(value: str) -> frozenset[str]:
+    """What makes this another recording of the song ("slowed", "live"), which normalize_text drops with the brackets."""
+    text = f" {SPACE_RE.sub(' ', NON_ALNUM_RE.sub(' ', (value or '').lower()))} "
+    return frozenset(w for w in BAD_TITLE_WORDS if f" {w} " in text)
+
+
 def sanitize_filename(value: str, fallback: str = "Unknown") -> str:
     cleaned = SAFE_CHARS_RE.sub(" ", (value or "").strip())
     cleaned = SPACE_RE.sub(" ", cleaned).strip(" .")
@@ -153,6 +159,25 @@ def _ytdlp_launcher() -> list[str]:
     return ["yt-dlp"]
 
 
+def private_cookies(cookies_file: str | None, tmp_dir: str) -> tuple[str, str | None]:
+    """A copy of the shared cookies for one yt-dlp run, and why there is none.
+
+    yt-dlp writes its cookie file back when it exits, so it needs a file it may write and that no other run uses.
+    """
+    source = cookies_file if cookies_file is not None else default_cookies_file()
+    if not source or not os.path.isfile(source):
+        return "", None
+    copy = os.path.join(tmp_dir, "cookies.txt")
+    try:
+        data = Path(source).read_bytes()
+        fd = os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+    except OSError as e:
+        return "", f"YouTube cookies could not be read ({source}: {e.strerror})"
+    return copy, None
+
+
 def build_ytdlp_cmd(cookies_file: str | None = None, bgutil_url: str | None = None) -> list[str]:
     cmd = _ytdlp_launcher() + ["--no-warnings"]
     if _find_deno():
@@ -177,6 +202,11 @@ def find_duplicate(
     mdir = music_dir if music_dir is not None else default_music_dir()
     norm_artist = normalize_text(artist)
     norm_title = normalize_text(title)
+    versions = version_words(title)
+
+    def names_song(stem: str) -> bool:
+        return f" {norm_title} " in f" {normalize_text(stem)} " and version_words(stem) == versions
+
     matches: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
 
@@ -187,14 +217,13 @@ def find_duplicate(
             try:
                 rows = con.execute(
                     "SELECT id, title, artist, album, path, round(duration) AS seconds "
-                    "FROM media_file WHERE missing = 0 "
-                    "AND lower(title) LIKE ?",
-                    (f"%{norm_title.split(' ')[0] if norm_title else title.lower()}%",),
+                    "FROM media_file WHERE missing = 0"
+                    # Compared in Python: SQLite only folds ASCII, so it misses "Ва Марьяна" or "Aïcha".
                 ).fetchall()
                 for row in rows:
                     rt = normalize_text(row["title"] or "")
                     ra = normalize_text(row["artist"] or "")
-                    if not rt or rt != norm_title:
+                    if not rt or rt != norm_title or version_words(row["title"]) != versions:
                         continue
                     artist_ok = (
                         not norm_artist
@@ -239,7 +268,7 @@ def find_duplicate(
                                     rel = os.path.normpath(os.path.join(entry.name, f.name)).lower()
                                     if rel in seen_paths:
                                         continue
-                                    if norm_title in nf and (
+                                    if names_song(stem) and (
                                         not norm_artist or norm_artist in nf or norm_artist in nfolder
                                     ):
                                         seen_paths.add(rel)
@@ -256,7 +285,7 @@ def find_duplicate(
                         stem = os.path.splitext(entry.name)[0]
                         nf = normalize_text(stem)
                         rel = os.path.normpath(entry.name).lower()
-                        if rel not in seen_paths and norm_title in nf and (
+                        if rel not in seen_paths and names_song(stem) and (
                             not norm_artist or norm_artist in nf
                         ):
                             seen_paths.add(rel)
@@ -470,7 +499,8 @@ def _download_youtube_mp3(
     cookies_file: str | None = None,
     bgutil_url: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
-    base = build_ytdlp_cmd(cookies_file=cookies_file, bgutil_url=bgutil_url)
+    cookies, cookies_error = private_cookies(cookies_file, tmp_dir)
+    base = build_ytdlp_cmd(cookies_file=cookies, bgutil_url=bgutil_url)
     chosen_url = url
     chosen_info: dict[str, Any] = {}
 
@@ -531,7 +561,8 @@ def _download_youtube_mp3(
     proc = subprocess.run(dl_cmd, capture_output=True, text=True, timeout=180)
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "yt-dlp failed").strip()
-        raise RuntimeError(f"yt-dlp failed: {err[-400:]}")
+        hint = f"{cookies_error}. " if cookies_error else ""
+        raise RuntimeError(f"{hint}yt-dlp failed: {err[-300:]}")
     src_mp3 = os.path.join(tmp_dir, "src.mp3")
     if not os.path.isfile(src_mp3):
         hits = [f for f in os.listdir(tmp_dir) if f.startswith("src.") and f.lower().endswith(AUDIO_EXTS)]

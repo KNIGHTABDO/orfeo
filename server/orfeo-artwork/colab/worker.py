@@ -32,6 +32,9 @@ if not TOKEN and os.environ.get('ORFEO_RENDER_TOKEN_FILE'):
     with open(os.environ['ORFEO_RENDER_TOKEN_FILE'], encoding='utf-8') as _f:
         TOKEN = _f.read().strip()
 CAPTURE_MODE_ENV = os.environ.get('ORFEO_CAPTURE_MODE', 'auto').strip().lower()
+RENDER_TRIES = 3
+RENDER_LIMIT = float(os.environ.get('ORFEO_RENDER_LIMIT_MIN', '30')) * 60   # one album, one try
+CPU_ENCODER = ['-c:v', 'libx264', '-preset', 'fast', '-crf', '20']
 BATCH_FRAMES = max(1, int(os.environ.get('ORFEO_BATCH_FRAMES', '4')))
 IDLE_EXIT = float(os.environ.get('ORFEO_IDLE_EXIT_MIN', '3')) * 60
 MAX_WAIT = float(os.environ.get('ORFEO_MAX_WAIT_MIN', '30')) * 60
@@ -106,7 +109,7 @@ def setup(gpus):
         sh(f'{sys.executable} -m playwright install --with-deps chromium')
         channel = None
 
-    enc = ['-c:v', 'libx264', '-preset', 'fast', '-crf', '20']
+    enc = list(CPU_ENCODER)
     if gpus:
         # Prefer ultra-fast high-quality NVENC preset p2; fall back to p4/p5 for older ffmpeg builds.
         candidates = [
@@ -233,6 +236,25 @@ async def launch_browser(pw, channel, gpu_idx):
     )
 
 
+class Slot:
+    """One album at a time in its own browser, so a GPU process that restarts costs one album and not all of them."""
+
+    def __init__(self, pw, channel, gpu_idx):
+        self.pw, self.channel, self.gpu_idx = pw, channel, gpu_idx
+        self.browser = None
+
+    async def restart(self):
+        await self.close()
+        self.browser = await launch_browser(self.pw, self.channel, self.gpu_idx)
+
+    async def close(self):
+        if self.browser:
+            try:
+                await self.browser.close()
+            except Exception as e:
+                log('closing a browser failed', str(e)[:120])
+
+
 async def benchmark_capture(browser):
     """Benchmark canvas toDataURL batch vs fast CDP captureScreenshot on a synthetic canvas."""
     if CAPTURE_MODE_ENV in ('canvas', 'cdp'):
@@ -275,6 +297,35 @@ async def benchmark_capture(browser):
 
 # ---------- one album (concurrent square + tall, pipelined ffmpeg queue)
 
+class CanvasLost(RuntimeError):
+    """The browser's GPU process restarted: every canvas went blank and the rest of the video would be a still."""
+
+
+class EncoderDied(RuntimeError):
+    """ffmpeg stopped before the end. NVENC does this when the card's limit of videos encoded at once is reached."""
+
+
+# A lost canvas ignores all drawing without an error, and Chrome hands it back empty a few frames later, so the loss
+# has to be remembered from the event. Runs before the page's own code, so every canvas it makes is watched.
+WATCH_CANVASES = '''(() => {
+  window.__canvasLost = false;
+  const get = HTMLCanvasElement.prototype.getContext, seen = new WeakSet();
+  HTMLCanvasElement.prototype.getContext = function (...a) {
+    const ctx = get.apply(this, a);
+    if (ctx && !seen.has(this)) {
+      seen.add(this);
+      this.addEventListener('contextlost', () => { window.__canvasLost = true; });
+    }
+    return ctx;
+  };
+})();'''
+
+
+async def check_canvases(page, name, f):
+    if await page.evaluate('() => window.__canvasLost || outCtx.isContextLost()'):
+        raise CanvasLost(f'{name}: the GPU dropped the canvases near frame {f}')
+
+
 async def spawn_encoder(path, fps, enc_args):
     return await asyncio.create_subprocess_exec(
         'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y', '-f', 'image2pipe', '-framerate', str(fps),
@@ -287,6 +338,7 @@ async def render_size(browser, scene_url, base_scene, name, w, h, fps, frames, o
                       enc_args, capture_mode, on_frame):
     page = await browser.new_page(viewport={'width': w, 'height': h})
     cdp = await page.context.new_cdp_session(page)
+    await page.add_init_script(WATCH_CANVASES)
     await page.goto(scene_url)
     await page.wait_for_function("typeof window.__load === 'function'", timeout=60_000)
     await page.set_viewport_size({'width': w, 'height': h})
@@ -313,6 +365,16 @@ async def render_size(browser, scene_url, base_scene, name, w, h, fps, frames, o
         proc.stdin.close()
 
     feeder = asyncio.create_task(feed_ffmpeg())
+
+    async def put(item):
+        # Nobody empties the queue once ffmpeg is gone, so a plain put() would wait forever.
+        putting = asyncio.ensure_future(frame_q.put(item))
+        await asyncio.wait({putting, feeder}, return_when=asyncio.FIRST_COMPLETED)
+        if not putting.done():
+            putting.cancel()
+            err = await proc.stderr.read()
+            raise EncoderDied(f'ffmpeg ({name}): {err.decode()[-300:] or feeder.exception()!r}')
+
     try:
         f = 0
         while f < frames:
@@ -327,12 +389,13 @@ async def render_size(browser, scene_url, base_scene, name, w, h, fps, frames, o
                         use_canvas = False
                         continue
                     raise
+                await check_canvases(page, name, f)
                 for i, b64 in enumerate(b64_list):
                     jpg = base64.b64decode(b64)
                     if poster_path and f + i == 0:
                         with open(poster_path, 'wb') as fh:
                             fh.write(jpg)
-                    await frame_q.put(jpg)
+                    await put(jpg)
                     on_frame()
                 f += n
             else:
@@ -341,19 +404,23 @@ async def render_size(browser, scene_url, base_scene, name, w, h, fps, frames, o
                     'format': 'jpeg', 'quality': 92, 'optimizeForSpeed': True,
                     'clip': {'x': 0, 'y': 0, 'width': w, 'height': h, 'scale': 1},
                 })
+                await check_canvases(page, name, f)
                 jpg = base64.b64decode(res['data'])
                 if poster_path and f == 0:
                     with open(poster_path, 'wb') as fh:
                         fh.write(jpg)
-                await frame_q.put(jpg)
+                await put(jpg)
                 on_frame()
                 f += 1
 
-        await frame_q.put(None)
-        await feeder
+        # The event arrives a moment after the loss: one last look before this video counts as good.
+        await asyncio.sleep(0.3)
+        await check_canvases(page, name, f)
+        await put(None)
+        await asyncio.wait({feeder})
         err = await proc.stderr.read()
-        if await proc.wait() != 0:
-            raise RuntimeError(f'ffmpeg ({name}): {err.decode()[-300:]}')
+        if await proc.wait() != 0 or feeder.exception():
+            raise EncoderDied(f'ffmpeg ({name}): {err.decode()[-300:] or feeder.exception()!r}')
     except BaseException:
         feeder.cancel()
         try:
@@ -365,7 +432,7 @@ async def render_size(browser, scene_url, base_scene, name, w, h, fps, frames, o
         await page.close()
 
 
-async def render_task(browser, task, enc_args, channel, capture_mode, gpu_idx):
+async def render_task(slot, task, enc_args, channel, capture_mode, gpu_idx):
     tid = task['id']
     d = os.path.join(WORK, f'task-{tid}')
     shutil.rmtree(d, ignore_errors=True)
@@ -404,6 +471,7 @@ async def render_task(browser, task, enc_args, channel, capture_mode, gpu_idx):
     frames = round(scene['loop'] * fps)
     total = frames * len(task['sizes'])
     progress = {'done': 0, 'p': 0.0}
+    sizes = task['sizes'].items()
 
     def on_frame():
         progress['done'] += 1
@@ -422,15 +490,33 @@ async def render_task(browser, task, enc_args, channel, capture_mode, gpu_idx):
     hb = asyncio.create_task(beat())
     t_render0 = time.monotonic()
     try:
-        coros = []
-        for name, (w, h) in task['sizes'].items():
-            out_path = os.path.join(d, f'{name}.mp4')
-            poster_path = os.path.join(d, 'poster.jpg') if name == 'square' else None
-            coros.append(render_size(
-                browser, scene_url, base, name, w, h, fps, frames, out_path, poster_path,
-                enc_args, capture_mode, on_frame,
-            ))
-        await asyncio.gather(*coros)
+        for attempt in range(1, RENDER_TRIES + 1):
+            progress['done'] = 0
+            # Wait for both sizes even when one fails: a retry must not share the files with a leftover render.
+            sized = asyncio.gather(*(
+                render_size(
+                    slot.browser, scene_url, base, name, w, h, fps, frames, os.path.join(d, f'{name}.mp4'),
+                    os.path.join(d, 'poster.jpg') if name == 'square' else None,
+                    enc_args, capture_mode, on_frame,
+                ) for name, (w, h) in sizes
+            ), return_exceptions=True)
+            try:
+                results = await asyncio.wait_for(sized, RENDER_LIMIT)
+            except asyncio.TimeoutError:
+                await slot.restart()
+                raise RuntimeError(f'stuck: not rendered in {RENDER_LIMIT / 60:.0f} min') from None
+            errors = [e for e in results if isinstance(e, BaseException)]
+            if not errors:
+                break
+            if all(isinstance(e, EncoderDied) for e in errors) and enc_args[1] != CPU_ENCODER[1] and attempt < RENDER_TRIES:
+                log(f'task {tid}: {errors[0]}; rendering it again with the CPU encoder')
+                enc_args = CPU_ENCODER
+                continue
+            lost = next((e for e in errors if isinstance(e, CanvasLost)), None)
+            if (not lost and slot.browser.is_connected()) or attempt == RENDER_TRIES:
+                raise lost or errors[0]
+            log(f'task {tid}: {lost or "the browser died"}; rendering it again in a new browser ({attempt + 1}/{RENDER_TRIES})')
+            await slot.restart()
         render_s = time.monotonic() - t_render0
 
         t_up0 = time.monotonic()
@@ -454,10 +540,10 @@ async def render_task(browser, task, enc_args, channel, capture_mode, gpu_idx):
         shutil.rmtree(d, ignore_errors=True)
 
 
-async def run_one(browser, task, enc_args, channel, capture_mode, gpu_idx):
+async def run_one(slot, task, enc_args, channel, capture_mode, gpu_idx):
     t0 = time.time()
     try:
-        await render_task(browser, task, enc_args, channel, capture_mode, gpu_idx)
+        await render_task(slot, task, enc_args, channel, capture_mode, gpu_idx)
     except Exception as e:
         _stats['failed'] += 1
         log(f'task {task["id"]} FAILED (gpu={gpu_idx}, {time.time() - t0:.0f}s)', repr(e)[:400])
@@ -488,31 +574,31 @@ async def main():
 
     from playwright.async_api import async_playwright
     async with async_playwright() as pw:
-        gpu_slots = gpus if gpus else [None]
-        browsers = [await launch_browser(pw, channel, g) for g in gpu_slots]
-        capture_mode = await benchmark_capture(browsers[0])
+        slots = [Slot(pw, channel, pick_gpu_index(i, gpus)) for i in range(parallel)]
+        await asyncio.gather(*(s.restart() for s in slots))
+        capture_mode = await benchmark_capture(slots[0].browser)
+        free = list(slots)
         running = set()
-        rr = 0
         last_work = time.time()
         empty_since = None
-        log(f'{NAME} ready: {parallel} parallel slots across {len(browsers)} browser(s) gpus={gpus or ["cpu"]} mode={capture_mode}')
+        log(f'{NAME} ready: {parallel} parallel slots, one browser each, gpus={gpus or ["cpu"]} mode={capture_mode}')
         try:
             while True:
                 running = {t for t in running if not t.done()}
                 got = None
-                if len(running) < parallel:
+                if free:
                     try:
                         got = await asyncio.to_thread(api_retry, 'GET', f'/render/next{q()}')
                     except Exception as e:
                         log('poll failed', e)
                 if got and got.get('task'):
                     task = got['task']
-                    b_idx = rr % len(browsers)
-                    gpu_idx = gpu_slots[b_idx]
-                    rr += 1
-                    enc_args = encoder_args_for_gpu(base_enc, gpu_idx)
-                    log(f'task {task["id"]}: {task.get("album")} - {task.get("artist")} -> gpu={gpu_idx} ({len(running) + 1}/{parallel})')
-                    running.add(asyncio.create_task(run_one(browsers[b_idx], task, enc_args, channel, capture_mode, gpu_idx)))
+                    slot = free.pop(0)
+                    enc_args = encoder_args_for_gpu(base_enc, slot.gpu_idx)
+                    log(f'task {task["id"]}: {task.get("album")} - {task.get("artist")} -> gpu={slot.gpu_idx} ({parallel - len(free)}/{parallel})')
+                    job = asyncio.create_task(run_one(slot, task, enc_args, channel, capture_mode, slot.gpu_idx))
+                    job.add_done_callback(lambda _, s=slot: free.append(s))
+                    running.add(job)
                     last_work, empty_since = time.time(), None
                     continue
                 if running:
@@ -530,8 +616,8 @@ async def main():
                         break
                 await asyncio.sleep(5)
         finally:
-            for b in browsers:
-                await b.close()
+            for s in slots:
+                await s.close()
 
 
 if __name__ == '__main__':

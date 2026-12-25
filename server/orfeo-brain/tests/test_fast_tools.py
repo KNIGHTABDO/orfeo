@@ -61,6 +61,45 @@ class MusicOpsTests(unittest.TestCase):
         miss = music_ops.find_duplicate("Radiohead", "Nude", navidrome_db=self.nav_db, music_dir=self.music_dir)
         self.assertFalse(miss["exists"])
 
+    def test_duplicate_detection_other_alphabets_and_versions(self):
+        con = sqlite3.connect(self.nav_db)
+        for i, (title, artist) in enumerate([("Ва Марьяна", "Leila inc."), ("Aïcha", "Khaled"), ("Hello", "Adele"),
+                                             ("Nightcall (Slowed)", "Kavinsky")]):
+            con.execute("INSERT INTO media_file VALUES (?,?,?,'',?,200.0,0)", (f"x{i}", title, artist, f"x/{i}.mp3"))
+        con.commit()
+        con.close()
+
+        def exists(artist, title):
+            return music_ops.find_duplicate(artist, title, navidrome_db=self.nav_db, music_dir=self.music_dir)["exists"]
+
+        self.assertTrue(exists("Leila inc.", "ва марьяна"))
+        self.assertTrue(exists("Khaled", "AÏCHA"))
+        self.assertTrue(exists("Adele", "Hello (Official Video)"))
+        self.assertTrue(exists("Kavinsky", "Nightcall (slowed)"))
+        self.assertFalse(exists("Adele", "Hello (Slowed)"))
+        self.assertFalse(exists("Kavinsky", "Nightcall"))
+        self.assertFalse(exists("Leila inc.", "Ва Марьяна (Deep Slowed Cover)"))
+
+    def test_each_download_gets_its_own_cookies(self):
+        shared = os.path.join(self.tmp, "cookies.txt")
+        Path(shared).write_text("# Netscape HTTP Cookie File\n" + "x" * 20)
+        os.chmod(shared, 0o440)
+        copy, error = music_ops.private_cookies(shared, self.music_dir)
+        self.assertIsNone(error)
+        self.assertNotEqual(copy, shared)
+        self.assertEqual(Path(copy).read_text(), Path(shared).read_text())
+        self.assertEqual(os.stat(copy).st_mode & 0o777, 0o600)
+        self.assertIn(copy, music_ops.build_ytdlp_cmd(cookies_file=copy, bgutil_url=""))
+
+    def test_unreadable_cookies_do_not_stop_a_download(self):
+        shared = os.path.join(self.tmp, "cookies.txt")
+        Path(shared).write_text("secret")
+        with mock.patch.object(Path, "read_bytes", side_effect=PermissionError(13, "Permission denied")):
+            copy, error = music_ops.private_cookies(shared, self.music_dir)
+        self.assertEqual(copy, "")
+        self.assertIn("Permission denied", error)
+        self.assertNotIn("--cookies", music_ops.build_ytdlp_cmd(cookies_file=copy, bgutil_url=""))
+
     def test_score_candidate_prefers_official_audio(self):
         official = {"title": "Midnight City (Official Audio)", "uploader": "M83 - Topic", "duration": 243}
         live = {"title": "Midnight City (Live Concert Reaction)", "uploader": "FanCam", "duration": 243}

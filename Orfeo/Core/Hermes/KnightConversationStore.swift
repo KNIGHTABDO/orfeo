@@ -12,6 +12,8 @@ struct ToolStep: Codable, Hashable, Identifiable, Sendable {
     var label: String
     var systemImage: String
     var isRunning: Bool
+    /// Optional so conversations saved before failed steps were marked still decode.
+    var failed: Bool? = nil
 }
 
 struct KnightMessage: Codable, Hashable, Identifiable, Sendable {

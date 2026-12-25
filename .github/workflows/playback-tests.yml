@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        probe: [youtube_loader_probe, playback_recovery_probe]
+        probe: [youtube_loader_probe, playback_recovery_probe, youtube_radio_probe]
     steps:
       - uses: actions/checkout@v4
       - run: apt-get update -qq && apt-get install -y -qq python3 ffmpeg >/dev/null

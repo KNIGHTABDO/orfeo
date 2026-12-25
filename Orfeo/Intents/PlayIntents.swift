@@ -49,6 +49,8 @@ func prepareAppForPlayback() async throws -> (AppModel, LibraryDatabase) {
         }
     }
 
+    // The saved queue comes back a moment after launch; acting before that would miss or replace it.
+    await app.player.queueRestoreTask?.value
     return (app, db)
 }
 
@@ -208,12 +210,12 @@ public struct ResumeIntent: AudioPlaybackIntent {
         let (app, db) = try await prepareAppForPlayback()
         if app.player.order.isEmpty {
             let songs = try await db.pool.read { db in
-                try Song.fetchAll(db, sql: "SELECT * FROM song ORDER BY RANDOM() LIMIT 200")
+                try Song.fetchAll(db, sql: "SELECT * FROM song")
             }
             guard !songs.isEmpty else {
                 throw IntentError.message("No songs found in library.")
             }
-            app.player.play(songs, startAt: 0, shuffle: false)
+            app.player.play(songs, shuffle: true)
             return .result(dialog: "Shuffling your library")
         } else {
             app.player.resume()

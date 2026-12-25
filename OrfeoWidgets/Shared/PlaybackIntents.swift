@@ -3,12 +3,12 @@ import Foundation
 
 @MainActor
 public protocol IntentPlaybackHandling: AnyObject {
-    func playPause()
-    func nextTrack()
-    func previousTrack()
-    func shuffleLibrary() async
-    func playFavorites() async
-    func playFavorites(startingAt songId: String) async
+    func playPause() async
+    func nextTrack() async
+    func previousTrack() async
+    func shuffleLibrary() async throws
+    func playFavorites() async throws
+    func playFavorites(startingAt songId: String) async throws
 }
 
 public enum IntentPlaybackBridge {
@@ -23,9 +23,17 @@ public enum IntentPlaybackBridge {
 
 public enum IntentPlaybackError: Error, CustomLocalizedStringResourceConvertible {
     case appNotReady
+    case emptyLibrary
+    case noFavorites
+    case songGone
 
     public var localizedStringResource: LocalizedStringResource {
-        "Open Orfeo and sign in first, then try again."
+        switch self {
+        case .appNotReady: "Open Orfeo and sign in first, then try again."
+        case .emptyLibrary: "There are no songs in your library yet."
+        case .noFavorites: "You have no favorite songs yet."
+        case .songGone: "That song is no longer in your library."
+        }
     }
 }
 
@@ -38,7 +46,7 @@ public struct PlayPauseIntent: AudioPlaybackIntent {
 
     @MainActor
     public func perform() async throws -> some IntentResult {
-        try IntentPlaybackBridge.requireHandler().playPause()
+        try await IntentPlaybackBridge.requireHandler().playPause()
         return .result()
     }
 }
@@ -52,7 +60,7 @@ public struct NextTrackIntent: AudioPlaybackIntent {
 
     @MainActor
     public func perform() async throws -> some IntentResult {
-        try IntentPlaybackBridge.requireHandler().nextTrack()
+        try await IntentPlaybackBridge.requireHandler().nextTrack()
         return .result()
     }
 }
@@ -66,7 +74,7 @@ public struct PreviousTrackIntent: AudioPlaybackIntent {
 
     @MainActor
     public func perform() async throws -> some IntentResult {
-        try IntentPlaybackBridge.requireHandler().previousTrack()
+        try await IntentPlaybackBridge.requireHandler().previousTrack()
         return .result()
     }
 }

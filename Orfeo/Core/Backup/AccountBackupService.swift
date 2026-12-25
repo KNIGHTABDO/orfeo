@@ -9,8 +9,8 @@ extension Notification.Name {
 /// Keeps the device's settings in sync with a backup stored on the Navidrome account, so a SideStore reinstall,
 /// a new device or a wiped app comes back exactly as it was after signing in.
 ///
-/// Rules: a fresh install (never synced with this account) takes the server copy. Afterwards, a newer server copy
-/// is applied when this device has no unsynced changes; otherwise this device's state is uploaded.
+/// Rules: settings, keys and chats belong to one owner account; other accounts only keep their addresses and download
+/// lists. A changed server copy is merged item by item (see `BackupMerge`), so neither side overwrites the other.
 /// Nothing is ever uploaded unless the server was read successfully first, so a failed read can't overwrite a backup.
 @MainActor @Observable
 final class AccountBackupService {
@@ -37,11 +37,12 @@ final class AccountBackupService {
     @ObservationIgnored private var applying = false
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
     /// Downloads other devices reported in the last backup read, kept so uploads don't erase them.
-    @ObservationIgnored private var otherDevicesDownloads: [String: [String]] = [:]
+    @ObservationIgnored private var otherDevicesDownloads: [UUID: [String: [String]]] = [:]
 
     private enum Keys {
         static let enabled = "backup.enabled"
         static let deviceId = "backup.deviceId"
+        static let owner = "backup.ownerAccount"
         /// Before pending downloads were kept per account; read once as the active account's.
         static let legacyPendingDownloads = "backup.pendingDownloads"
         static func pendingDownloads(_ id: UUID) -> String { "backup.pendingDownloads.\(id.uuidString)" }
@@ -53,6 +54,8 @@ final class AccountBackupService {
         var fingerprint: String
         var remoteUpdatedAt: Date
         var syncedAt: Date
+        /// One hash per synced item, the base of the next merge. Nil in state saved by older versions.
+        var keys: [String: String]? = nil
     }
 
     init() {
@@ -146,31 +149,11 @@ final class AccountBackupService {
         status = .working
         do {
             let (playlists, remote) = try await fetch(client: client, username: account.username)
-            if let remote { otherDevicesDownloads = remote.content.downloads.filter { $0.key != BackupSnapshot.deviceKind } }
-            let state = loadState(account.id)
-            let local = captureLocal(account: account)
-            let localFingerprint = local.fingerprint
-
-            // "Different", not "newer": the stamps come from each device's own clock, so a device whose clock runs
-            // behind would otherwise never be believed.
-            if let remote, abs(remote.updatedAt.timeIntervalSince(state?.remoteUpdatedAt ?? .distantPast)) > 0.001 {
-                let neverSynced = state == nil
-                if neverSynced || state?.fingerprint == localFingerprint {
-                    apply(remote, accountId: account.id, freshInstall: neverSynced)
-                    if neverSynced { postNotice("Restored your settings from \(account.name)") }
-                    status = .idle
-                    return
-                }
-                Log.app.info("Backup: server and device both changed; keeping this device's settings")
-                postNotice("Settings changed on two devices. This device's copy was kept.")
-            }
-
-            if remote == nil || state?.fingerprint != localFingerprint || userInitiated {
-                var outgoing = local
-                // Secrets this device couldn't open stay on the server unless this device has its own.
-                outgoing.undecryptedSecrets = (remote?.content.undecryptedSecrets ?? [:]).filter { local.secrets[$0.key] == nil }
-                try await upload(outgoing, playlists: playlists, client: client, account: account)
-                if userInitiated { postNotice("Settings backed up to \(account.name)") }
+            if let remote { rememberOtherDevices(remote, accountId: account.id) }
+            if account.id == ownerId() {
+                try await syncOwner(remote, playlists: playlists, client: client, account: account, userInitiated: userInitiated)
+            } else {
+                try await syncGuest(remote, playlists: playlists, client: client, account: account, userInitiated: userInitiated)
             }
             status = .idle
         } catch is CancellationError {
@@ -182,7 +165,64 @@ final class AccountBackupService {
         }
     }
 
-    /// Replaces this device's settings with the server copy, on request.
+    private func syncOwner(_ remote: BackupEnvelope?, playlists: [Playlist], client: SubsonicClient,
+                           account: ServerAccount, userInitiated: Bool) async throws {
+        let state = loadState(account.id)
+        var needsUpload: Bool
+        // "Different", not "newer": the stamps come from each device's own clock, so a device whose clock runs
+        // behind would otherwise never be believed.
+        if let remote, abs(remote.updatedAt.timeIntervalSince(state?.remoteUpdatedAt ?? .distantPast)) > 0.001 {
+            let localUnchanged = state == nil || state?.fingerprint == captureLocal(account: account).fingerprint
+            needsUpload = reconcile(remote, accountId: account.id, base: state?.keys,
+                                    preferRemote: localUnchanged, freshInstall: state == nil)
+            if state == nil { postNotice("Restored your settings from \(account.name)") }
+        } else {
+            needsUpload = remote == nil || state?.fingerprint != captureLocal(account: account).fingerprint
+        }
+        guard needsUpload || userInitiated else { return }
+        // Re-read: a merge may have added server addresses.
+        let current = app?.accounts.accounts.first { $0.id == account.id } ?? account
+        var outgoing = captureLocal(account: current)
+        // Secrets this device couldn't open stay on the server unless this device has its own.
+        outgoing.undecryptedSecrets = (remote?.content.undecryptedSecrets ?? [:]).filter { outgoing.secrets[$0.key] == nil }
+        try await upload(outgoing, fingerprint: outgoing.fingerprint, playlists: playlists, client: client, account: current)
+        if userInitiated { postNotice("Settings backed up to \(account.name)") }
+    }
+
+    /// An account that does not own the settings keeps what is its own (addresses, download lists) and passes the
+    /// rest of its server copy through untouched. Without a copy nothing is created: an empty one would make an
+    /// older app wipe the settings of whoever restored it.
+    private func syncGuest(_ remote: BackupEnvelope?, playlists: [Playlist], client: SubsonicClient,
+                           account: ServerAccount, userInitiated: Bool) async throws {
+        let state = loadState(account.id)
+        var current = account
+        if let remote {
+            takeAccountData(remote, accountId: account.id, freshInstall: state == nil)
+            current = app?.accounts.accounts.first { $0.id == account.id } ?? account
+        }
+        let local = captureLocal(account: current)
+        var stamp = remote?.updatedAt ?? .distantPast
+        if let remote {
+            var outgoing = remote.content
+            outgoing.downloads[BackupSnapshot.deviceKind] = local.downloads[BackupSnapshot.deviceKind]
+            outgoing.serverAddresses = local.serverAddresses
+            let differs = outgoing.downloads != remote.content.downloads
+                || Set(outgoing.serverAddresses) != Set(remote.content.serverAddresses)
+            if userInitiated || (differs && state?.fingerprint != local.fingerprint) {
+                try await upload(outgoing, fingerprint: local.fingerprint, playlists: playlists, client: client, account: current)
+                stamp = .distantPast    // `upload` already saved the state
+            }
+        }
+        if stamp != .distantPast || remote == nil {
+            saveState(SyncState(fingerprint: local.fingerprint, remoteUpdatedAt: stamp, syncedAt: state?.syncedAt ?? Date()),
+                      accountId: account.id)
+        }
+        if userInitiated, let name = guestOwnerName {
+            postNotice("Settings and chats stay with \(name); they are not copied to \(account.name)")
+        }
+    }
+
+    /// Replaces this device's settings with the server copy, on request. Chats are merged, never removed.
     func restoreNow() async {
         guard isActive, let app, let client = app.client, let account = app.activeAccount else { return }
         status = .working
@@ -193,14 +233,46 @@ final class AccountBackupService {
                 postNotice("No backup on \(account.name) yet")
                 return
             }
-            apply(remote, accountId: account.id, freshInstall: false)
+            rememberOtherDevices(remote, accountId: account.id)
+            if account.id == ownerId() {
+                let needsUpload = reconcile(remote, accountId: account.id, base: nil, preferRemote: true, freshInstall: false)
+                postNotice("Restored your settings from \(account.name)")
+                if needsUpload { scheduleSync(after: 1) }
+            } else {
+                takeAccountData(remote, accountId: account.id, freshInstall: false)
+                postNotice("Settings belong to \(guestOwnerName ?? "another server"); only addresses were restored")
+            }
             status = .idle
-            postNotice("Restored your settings from \(account.name)")
         } catch {
             status = .failed(error.localizedDescription)
             Log.app.error("Backup restore failed: \(error)")
             postNotice("Restore failed: \(error.localizedDescription)")
         }
+    }
+
+    // MARK: - Owner
+
+    /// The one account the device's settings, keys and chats are backed up to: the first one that was ever synced,
+    /// otherwise the oldest.
+    private func ownerId() -> UUID? {
+        let accounts = app?.accounts.accounts ?? []
+        let stored = UserDefaults.standard.string(forKey: Keys.owner).flatMap { UUID(uuidString: $0) }
+        if let stored, accounts.contains(where: { $0.id == stored }) { return stored }
+        let synced = accounts.filter { loadState($0.id) != nil }
+        guard let owner = (synced.isEmpty ? accounts : synced).min(by: { $0.createdAt < $1.createdAt }) else { return nil }
+        UserDefaults.standard.set(owner.id.uuidString, forKey: Keys.owner)
+        // It was a guest until now and has an old copy of its own: add that to this device's state, never over it.
+        if stored != nil, let state = loadState(owner.id) {
+            saveState(SyncState(fingerprint: "", remoteUpdatedAt: .distantPast, syncedAt: state.syncedAt), accountId: owner.id)
+        }
+        return owner.id
+    }
+
+    /// The owning account's name when the active account is not it.
+    var guestOwnerName: String? {
+        guard let app, let owner = UserDefaults.standard.string(forKey: Keys.owner),
+              owner != app.activeAccount?.id.uuidString else { return nil }
+        return app.accounts.accounts.first { $0.id.uuidString == owner }?.name
     }
 
     // MARK: - Login
@@ -227,8 +299,13 @@ final class AccountBackupService {
 
     /// Applies a backup read at sign-in to the newly added account.
     func applyAtLogin(_ remote: BackupEnvelope, accountId: UUID, accountName: String) {
-        otherDevicesDownloads = remote.content.downloads.filter { $0.key != BackupSnapshot.deviceKind }
-        apply(remote, accountId: accountId, freshInstall: loadState(accountId) == nil)
+        rememberOtherDevices(remote, accountId: accountId)
+        let state = loadState(accountId)
+        guard accountId == ownerId() else {
+            takeAccountData(remote, accountId: accountId, freshInstall: state == nil)
+            return
+        }
+        _ = reconcile(remote, accountId: accountId, base: state?.keys, preferRemote: true, freshInstall: state == nil)
         postNotice("Restored your settings from \(accountName)")
     }
 
@@ -257,7 +334,8 @@ final class AccountBackupService {
     /// Songs still being re-downloaded after a restore (or not yet looked up) stay in this device's backup list,
     /// so the first upload doesn't shrink it to whatever happened to finish already.
     private func backedUpDownloadIds(accountId: UUID?) -> Set<String> {
-        var ids = app?.downloads.wantedSongIds ?? []
+        // The live queue is the active account's only.
+        var ids = accountId == app?.activeAccount?.id ? app?.downloads.wantedSongIds ?? [] : []
         if let accountId, let pending = UserDefaults.standard.stringArray(forKey: Keys.pendingDownloads(accountId)) {
             ids.formUnion(pending)
         }
@@ -277,31 +355,47 @@ final class AccountBackupService {
         BackupSnapshot.capture(
             account: account,
             downloadedSongIds: backedUpDownloadIds(accountId: account.id),
-            otherDevicesDownloads: otherDevicesDownloads
+            otherDevicesDownloads: otherDevicesDownloads[account.id] ?? [:],
+            personal: account.id == ownerId()
         )
     }
 
-    private func apply(_ remote: BackupEnvelope, accountId: UUID, freshInstall: Bool) {
-        applying = true
-        defer { applying = false }
-        BackupSnapshot.apply(remote.content)
-        if !remote.content.undecryptedSecrets.isEmpty {
-            postNotice("Some saved keys in the backup couldn't be unlocked (password changed?). This device's copies were kept.")
-        }
+    private func rememberOtherDevices(_ remote: BackupEnvelope, accountId: UUID) {
+        otherDevicesDownloads[accountId] = remote.content.downloads.filter { $0.key != BackupSnapshot.deviceKind }
+    }
+
+    /// The parts of a backup that belong to the account itself.
+    private func takeAccountData(_ remote: BackupEnvelope, accountId: UUID, freshInstall: Bool) {
         if freshInstall, let ids = remote.content.downloads[BackupSnapshot.deviceKind], !ids.isEmpty {
             UserDefaults.standard.set(ids, forKey: Keys.pendingDownloads(accountId))
         }
         mergeAddresses(remote.content.serverAddresses, accountId: accountId)
-        app?.reloadRestoredSettings()
+    }
+
+    /// Merges the owner's server copy into this device. Returns true when the server copy is now behind.
+    private func reconcile(_ remote: BackupEnvelope, accountId: UUID, base: [String: String]?,
+                           preferRemote: Bool, freshInstall: Bool) -> Bool {
+        applying = true
+        defer { applying = false }
+        takeAccountData(remote, accountId: accountId, freshInstall: freshInstall)
+        guard let account = app?.accounts.accounts.first(where: { $0.id == accountId }) else { return false }
+        let local = captureLocal(account: account)
+        let merged = BackupMerge.merge(local: local, remote: remote.content, base: base, preferRemote: preferRemote)
+        if BackupMerge.personalFingerprint(merged) != BackupMerge.personalFingerprint(local) {
+            BackupSnapshot.apply(merged)
+            app?.reloadRestoredSettings()
+        }
+        if !remote.content.undecryptedSecrets.isEmpty {
+            postNotice("Some saved keys in the backup couldn't be unlocked (password changed?). This device's copies were kept.")
+        }
         // Fingerprint what the device holds now, so the next change is recognised as local.
-        let account = app?.accounts.accounts.first { $0.id == accountId }
-        let fingerprint = BackupSnapshot.capture(
-            account: account,
-            downloadedSongIds: backedUpDownloadIds(accountId: accountId),
-            otherDevicesDownloads: otherDevicesDownloads
-        ).fingerprint
-        saveState(SyncState(fingerprint: fingerprint, remoteUpdatedAt: remote.updatedAt, syncedAt: Date()), accountId: accountId)
-        Log.app.info("Backup: applied server copy from \(remote.deviceName) (\(remote.updatedAt))")
+        let now = captureLocal(account: account)
+        let behind = BackupMerge.personalFingerprint(now) != BackupMerge.personalFingerprint(remote.content)
+        saveState(SyncState(fingerprint: behind ? "" : now.fingerprint, remoteUpdatedAt: remote.updatedAt, syncedAt: Date(),
+                            keys: BackupMerge.hashes(behind ? remote.content : now)),
+                  accountId: accountId)
+        Log.app.info("Backup: merged server copy from \(remote.deviceName) (\(remote.updatedAt))")
+        return behind
     }
 
     private func mergeAddresses(_ addresses: [String], accountId: UUID) {
@@ -314,7 +408,8 @@ final class AccountBackupService {
         app.accounts.update(account)
     }
 
-    private func upload(_ content: BackupContent, playlists: [Playlist], client: SubsonicClient, account: ServerAccount) async throws {
+    private func upload(_ content: BackupContent, fingerprint: String, playlists: [Playlist], client: SubsonicClient,
+                        account: ServerAccount) async throws {
         let now = Date()
         let envelope = BackupEnvelope(
             updatedAt: now,
@@ -334,7 +429,8 @@ final class AccountBackupService {
             id = try await client.createPlaylist(name: BackupCodec.playlistName).0.id
         }
         try await client.updatePlaylist(id: id, name: BackupCodec.playlistName, comment: comment, isPublic: false)
-        saveState(SyncState(fingerprint: content.fingerprint, remoteUpdatedAt: now, syncedAt: now), accountId: account.id)
+        saveState(SyncState(fingerprint: fingerprint, remoteUpdatedAt: now, syncedAt: now,
+                            keys: BackupMerge.hashes(content)), accountId: account.id)
         Log.app.info("Backup: uploaded \(comment.utf8.count / 1024) KB to \(account.name)")
     }
 

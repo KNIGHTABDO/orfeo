@@ -91,6 +91,7 @@ final class KnightConversationStore {
 
     func delete(conversationId: String) {
         conversations.removeAll(where: { $0.id == conversationId })
+        DeletedChats.record([conversationId])
         let file = directoryURL.appendingPathComponent("\(conversationId).json")
         try? FileManager.default.removeItem(at: file)
         NotificationCenter.default.post(name: .knightBackupContentChanged, object: nil)
@@ -99,6 +100,7 @@ final class KnightConversationStore {
     func delete(conversationIds: Set<String>) {
         guard !conversationIds.isEmpty else { return }
         conversations.removeAll(where: { conversationIds.contains($0.id) })
+        DeletedChats.record(conversationIds)
         for id in conversationIds {
             let file = directoryURL.appendingPathComponent("\(id).json")
             try? FileManager.default.removeItem(at: file)
@@ -131,6 +133,7 @@ final class KnightConversationStore {
     }
 
     func deleteAll() {
+        DeletedChats.record(conversations.map(\.id))
         conversations.removeAll()
         let url = directoryURL
         if let files = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {

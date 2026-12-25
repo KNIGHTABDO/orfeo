@@ -16,6 +16,7 @@ enum BackupSnapshot {
         "resolvedAddress.",
         "knight_pending_arrival_watches",
         "km.lastOfferedLinkChangeCount",
+        "km.longTrackPositions",    // saved every few seconds while a long track plays
     ]
 
     static var deviceKind: String {
@@ -28,8 +29,14 @@ enum BackupSnapshot {
 
     // MARK: - Capture
 
-    static func capture(account: ServerAccount?, downloadedSongIds: Set<String>, otherDevicesDownloads: [String: [String]]) -> BackupContent {
+    /// `personal: false` leaves out settings, keys and chats: they belong to one account only.
+    static func capture(account: ServerAccount?, downloadedSongIds: Set<String>, otherDevicesDownloads: [String: [String]],
+                        personal: Bool = true) -> BackupContent {
         var content = BackupContent()
+        content.serverAddresses = account?.addresses.map(\.absoluteString) ?? []
+        content.downloads = otherDevicesDownloads
+        content.downloads[deviceKind] = downloadedSongIds.isEmpty ? nil : downloadedSongIds.sorted()
+        guard personal else { return content }
         if let bundleId = Bundle.main.bundleIdentifier,
            let domain = UserDefaults.standard.persistentDomain(forName: bundleId) {
             for (key, value) in domain where isSynced(key: key) {
@@ -39,21 +46,22 @@ enum BackupSnapshot {
         for account in secretAccounts {
             if let secret = Keychain.get(account: account), !secret.isEmpty { content.secrets[account] = secret }
         }
-        content.serverAddresses = account?.addresses.map(\.absoluteString) ?? []
         content.conversations = readConversations()
-        content.downloads = otherDevicesDownloads
-        content.downloads[deviceKind] = downloadedSongIds.isEmpty ? nil : downloadedSongIds.sorted()
+        let deleted = DeletedChats.all
+        content.deletedChats = deleted.isEmpty ? nil : deleted
         return content
     }
 
     // MARK: - Apply
 
-    /// Writes `content` into UserDefaults, the Keychain and the Knight chat folder. Callers reload live stores afterwards.
+    /// Writes `content`, a merged state (see `BackupMerge`), into UserDefaults, the Keychain and the Knight chat folder. Callers reload live stores afterwards.
     static func apply(_ content: BackupContent) {
         let defaults = UserDefaults.standard
         if let bundleId = Bundle.main.bundleIdentifier,
            let domain = defaults.persistentDomain(forName: bundleId) {
-            for key in domain.keys where isSynced(key: key) && content.defaults[key] == nil {
+            // Values a backup cannot carry were never compared: leave them alone.
+            for (key, value) in domain where isSynced(key: key) && content.defaults[key] == nil
+                && DefaultsValue(plist: value) != nil {
                 defaults.removeObject(forKey: key)
             }
         }
@@ -70,7 +78,8 @@ enum BackupSnapshot {
                 Keychain.delete(account: account)
             }
         }
-        writeConversations(content.conversations)
+        DeletedChats.replace(content.deletedChats ?? [:])
+        writeConversations(content.conversations, deleted: content.deletedChats ?? [:])
     }
 
     // MARK: - Knight chats
@@ -92,20 +101,23 @@ enum BackupSnapshot {
         return result
     }
 
-    private static func writeConversations(_ conversations: [String: Data]) {
+    private static func writeConversations(_ conversations: [String: Data], deleted: [String: Date]) {
         let fm = FileManager.default
         let directory = conversationsDirectory
         do {
             try fm.createDirectory(at: directory, withIntermediateDirectories: true)
             let existing = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
-            for file in existing where file.pathExtension == "json" && conversations[file.lastPathComponent] == nil {
+            // Only a recorded deletion removes a chat file.
+            for file in existing where deleted[file.lastPathComponent] != nil && conversations[file.lastPathComponent] == nil {
                 try fm.removeItem(at: file)
             }
             for (name, data) in conversations {
                 // File names come from the server: keep them to plain "<id>.json" inside the folder.
                 let safeName = (name as NSString).lastPathComponent
                 guard safeName.hasSuffix(".json"), !safeName.hasPrefix(".") else { continue }
-                try data.write(to: directory.appendingPathComponent(safeName), options: [.atomic])
+                let file = directory.appendingPathComponent(safeName)
+                if (try? Data(contentsOf: file)) == data { continue }
+                try data.write(to: file, options: [.atomic])
             }
         } catch {
             Log.app.error("Restoring Knight chats failed: \(error)")

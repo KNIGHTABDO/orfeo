@@ -42,7 +42,11 @@ struct BackupSection: View {
         } header: {
             Text("Backup")
         } footer: {
-            Text("Settings, looks, equalizer, Knight AI and Discord setup, Knight chats, server addresses and your downloaded songs are saved privately to your Navidrome account. After a reinstall, sign in and everything comes back.")
+            if let owner = backup.guestOwnerName {
+                Text("Settings, Knight chats and keys are backed up to \(owner) only. This server keeps its addresses and your downloaded songs.")
+            } else {
+                Text("Settings, looks, equalizer, Knight AI and Discord setup, Knight chats, server addresses and your downloaded songs are saved privately to your Navidrome account. After a reinstall, sign in and everything comes back.")
+            }
         }
         .confirmationDialog("Replace this device's settings with the backup on \(app.activeAccount?.name ?? "the server")?",
                             isPresented: $confirmingRestore, titleVisibility: .visible) {

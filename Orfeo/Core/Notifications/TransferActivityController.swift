@@ -42,7 +42,7 @@ final class TransferActivityController {
     private func observe() {
         guard let downloads else { return }
         withObservationTracking {
-            _ = downloads.statuses
+            _ = downloads.statuses.revision
         } onChange: { [weak self] in
             Task { @MainActor [weak self] in
                 self?.scheduleRefresh()
@@ -65,7 +65,7 @@ final class TransferActivityController {
     private func refresh() async {
         guard let downloads else { return }
         lastPush = Date()
-        let statuses = downloads.statuses
+        let statuses = downloads.statuses.all
         let active = statuses.filter { $0.value.state == .queued || $0.value.state == .downloading }.map(\.key)
         if batch.isEmpty {
             guard !active.isEmpty else { return }

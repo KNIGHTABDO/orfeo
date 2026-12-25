@@ -33,8 +33,9 @@ struct NowPlayingTimelineProvider: TimelineProvider {
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<NowPlayingTimelineEntry>) -> Void) {
         let snapshot = WidgetSnapshot.read()
-        let entry = NowPlayingTimelineEntry(date: Date(), snapshot: snapshot)
-        let timeline = Timeline(entries: [entry], policy: .never)
+        var entries = [NowPlayingTimelineEntry(date: Date(), snapshot: snapshot)]
+        if let end = snapshot.runOut() { entries.append(NowPlayingTimelineEntry(date: end.date, snapshot: end.snapshot)) }
+        let timeline = Timeline(entries: entries, policy: .never)
         completion(timeline)
     }
 }

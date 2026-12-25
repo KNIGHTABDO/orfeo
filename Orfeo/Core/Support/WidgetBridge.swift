@@ -25,6 +25,7 @@ final class WidgetBridge {
         IntentPlaybackBridge.handler = AppPlaybackHandler(app: app)
         IntentRecognitionBridge.handler = AppRecognitionHandler(app: app)
 
+        app.player.onSeekFinished = { [weak self] _ in self?.scheduleUpdate() }
         observePlayer()
         setupLibraryQueries()
 
@@ -48,6 +49,7 @@ final class WidgetBridge {
             _ = player.currentSong
             _ = player.isPlaying
             _ = player.duration
+            _ = player.repeatMode
         } onChange: {
             Task { @MainActor [weak self] in
                 self?.scheduleUpdate()
@@ -149,7 +151,8 @@ final class WidgetBridge {
                 elapsed: player.elapsedNow(),
                 timestamp: Date(),
                 artworkFilename: artworkFilename,
-                dominantColorHex: dominantHex
+                dominantColorHex: dominantHex,
+                loops: player.repeatMode == .one
             )
         }
 

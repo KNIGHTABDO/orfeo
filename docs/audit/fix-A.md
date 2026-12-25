@@ -28,4 +28,4 @@ Nothing here has been compiled or run: there is no Swift compiler on this PC. CI
 - A4-10 fixed: ArtworkFactoryClient.swift, KnightArtworkCard.swift. Uses `publishedJobId` (server side on fix/server); an older factory behaves as before.
 
 ## Needs the other side
-- A4-21: server/orfeo-artwork/src/m8tec.mjs must compare the `artist` the mirror returns with the album's (any shared name; a mismatch is a miss) and clear `has_motion` for albums already marked by a wrong match.
+- Nothing open. The server half of A4-21 is already on fix/server (its notes list the `has_motion` row to clear at deploy).

@@ -29,3 +29,10 @@ Two rounds maximum per agent (the user's decision, 2026-12-25). Audited code: ma
 Lead's own checks so far (code read line by line): A1-01, A1-02, A1-03, A1-18, A1-19, A3-02, A3-05, A3-06, A3-07, A3-08, A3-09, A3-10 are real. Also A3-03, A3-04, A3-11, A3-16, A3-20, A3-S1, A3-S3, A3-S5, A1-04, A1-06, A1-07, A1-17, A2-01 to A2-04, A2-07, A2-09 to A2-11, A4-02, A4-04, A4-16, A4-21, A4-05, A4-17. A1-18: real, now Medium: after about 20 to 45 s without data. A1-02: only if the second account already has a backup. A3-01 needs a correction (covers are also in a private GitHub vault, by hand, Dec 23).
 Test leftovers removed on 2026-12-25: 4 test songs, playlist "audit-a3 mix", covers of the 3 test albums. Left on purpose (no delete function, harmless): queue rows of jobs 395-397, Navidrome's "missing" rows, `audit-*` Knight sessions.
 - [ ] Lead checks every Critical and High bug, removes duplicates, writes `REPORT.md`
+
+## Phase 4: fixes and v3 (the user's decision, 2026-12-25)
+"When agent 2 is done launch 2 sonnet 5.6 subagents working on fixing all of found bugs (don't let them run a lot of tests), I prefer you review everything, fix and improve what you can, then merge everything to main after a global single test; when you got everything good release asap v3."
+- [ ] Two agents, two branches (`fix/app`, `fix/server`), no shared files. Notes in `fix-A.md` and `fix-B.md`.
+- [ ] Lead reviews every change, one global CI run, merge to main
+- [ ] Server deploy with a backup first, then release v3
+Needs the user, so not changed by the agents: off-site backup (A3-01), Knight's rights on the server, the Kick widget's key, re-planning the 47 fallback covers (AI quota).

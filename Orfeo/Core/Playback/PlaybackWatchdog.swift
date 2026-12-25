@@ -12,6 +12,8 @@ final class PlaybackWatchdog {
         let position: TimeInterval
         let message: String
         let kind: FailureKind
+        /// The connection failed, not the song.
+        let connectivity: Bool
     }
 
     private var loop: Task<Void, Never>?
@@ -33,6 +35,9 @@ final class PlaybackWatchdog {
     private var nextSourceCheck: TimeInterval?
     private var delayedPreparation: (id: UUID, until: TimeInterval)?
     private var handoffHistory: [UUID: [TimeInterval]] = [:]
+    private var networkRetries = 0
+    private var waitingForNetwork = false
+    private var reportedWaiting = false
 
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
     var hasFailure: Bool { failure != nil }
@@ -57,6 +62,7 @@ final class PlaybackWatchdog {
         longServerWait = nil
         seekWait = nil
         progressingFor = 0
+        waitingForNetwork = false
     }
 
     func itemChanged() {
@@ -92,6 +98,11 @@ final class PlaybackWatchdog {
 
     func connectivityChanged() {
         if nextSourceCheck != nil { nextSourceCheck = now }
+        // The path changed: a retry sleeping out its delay starts over at once.
+        if waitingForNetwork {
+            cancelWork()
+            networkRetries = 0
+        }
     }
 
     func noteStall() { stalledNotification = true }
@@ -106,10 +117,10 @@ final class PlaybackWatchdog {
     }
 
     func recordFailure(_ item: PreparedItem, position: TimeInterval, message: String,
-                       kind: FailureKind, engine: PlayerEngine) {
+                       kind: FailureKind, connectivity: Bool = false, engine: PlayerEngine) {
         select(item.entry.id)
         if let existing = failure, existing.kind != .other || kind == .other { return }
-        let failure = Failure(position: position, message: message, kind: kind)
+        let failure = Failure(position: position, message: message, kind: kind, connectivity: connectivity)
         self.failure = failure
         if canRecover(engine), work == nil {
             if !tryHandoff(item, engine: engine, reason: "item failed after a network or address change") {
@@ -176,6 +187,8 @@ final class PlaybackWatchdog {
         rung = 0
         retryProbeTime = nil
         stalledNotification = false
+        networkRetries = 0
+        reportedWaiting = false
     }
 
     private func canRecover(_ engine: PlayerEngine) -> Bool {
@@ -257,7 +270,7 @@ final class PlaybackWatchdog {
         }
 
         progressingFor = 0
-        guard item.resolved.kind == .streaming else { return }
+        guard item.resolved.kind == .streaming || item.isRadio else { return }
         let starved = stalledNotification || engine.player.timeControlStatus != .playing || !item.item.isPlaybackLikelyToKeepUp
         // A deck can also report .playing with a frozen timebase.
         stalledFor += delta
@@ -265,16 +278,32 @@ final class PlaybackWatchdog {
         // at 8s or 20s only repeats that request. Keep the overall 45s stall limit.
         if let loader = item.youtubeLoader, stalledFor >= 8, stalledFor < 45,
            loader.awaitingServerAudio || loader.resolvingSource { return }
-        if stalledFor >= 45, rung < 4 || retryProbeTime.map({ time >= $0 }) == true {
+        // A YouTube song that goes quiet means a bad network: it is waited for, never skipped. Only an audio server
+        // that holds the request counts against the song, unless this ladder is what sent the song there.
+        let waits = item.youtubeLoader.map {
+            !$0.awaitingServerAudio || rung >= 3 || engine.services.isInternetOffline
+        } ?? false
+        // Once audible, keep what is buffered; a real error still reaches recordFailure.
+        let keepsBuffer = waits && item.startedOnce
+        if stalledFor >= 45, waits {
+            stalledFor = 0
+            rung = 0
+            stalledNotification = false
+            reportWaiting(item, engine: engine)
+            if !engine.services.isInternetOffline {
+                reload(item, engine: engine, position: position, fallback: false, waiting: true)
+            }
+        } else if stalledFor >= 45, rung < 4 || retryProbeTime.map({ time >= $0 }) == true {
             rung = 4
             retryProbeTime = nil
             engine.finishFailedItem(item, position: position, message: "The stream stopped responding.", permanent: false)
-        } else if stalledFor >= 20, rung < 3 {
+        } else if stalledFor >= 20, rung < 3, !keepsBuffer {
             rung = 3
-            reload(item, engine: engine, position: position, fallback: item.youtubeLoader?.playbackStream?.client != "server")
-        } else if stalledFor >= 8, rung < 2 {
+            reload(item, engine: engine, position: position,
+                   fallback: item.youtubeLoader?.playbackStream?.client != "server", waiting: waits)
+        } else if stalledFor >= 8, rung < 2, !keepsBuffer {
             rung = 2
-            reload(item, engine: engine, position: position, fallback: false)
+            reload(item, engine: engine, position: position, fallback: false, waiting: waits)
         } else if stalledFor >= 3, rung == 0 {
             rung = 1
             PlaybackLog.logger.info("Stalled stream: asking the deck to play again (buffering=\(starved))")
@@ -282,7 +311,23 @@ final class PlaybackWatchdog {
         }
     }
 
+    private func reportWaiting(_ item: PreparedItem, engine: PlayerEngine) {
+        guard !reportedWaiting else { return }
+        reportedWaiting = true
+        engine.report("Waiting for the network to play “\(item.entry.song.title)”.")
+    }
+
     private func recoverFailure(_ failure: Failure, item: PreparedItem, engine: PlayerEngine) {
+        if failure.connectivity, item.youtubeLoader != nil {
+            // No limit and no skip: the next song would meet the same network.
+            if engine.services.isInternetOffline || networkRetries >= 2 { reportWaiting(item, engine: engine) }
+            guard !engine.services.isInternetOffline else { return }
+            let delay = min(Double(1 << min(networkRetries, 5)), 20)
+            networkRetries += 1
+            reload(item, engine: engine, position: failure.position, fallback: false, delay: delay, waiting: true)
+            waitingForNetwork = true
+            return
+        }
         let limit = item.youtubeLoader == nil ? backoff.count : youtubeRetryLimit
         // The range loader already exhausted gateway retries, or the server
         // reported a preparation failure. A full reload repeats the same work.
@@ -292,28 +337,33 @@ final class PlaybackWatchdog {
             return
         }
         let delay = backoff[attempts]
-        // A forced server attempt that failed must allow normal source selection again.
-        let retryServer = rung >= 3 && failure.kind != .expiredURL && item.youtubeLoader?.playbackStream?.client != "server"
+        // A forced server attempt that failed must allow normal source selection again. The last attempt after a
+        // refused link goes to the server: resolving YouTube again would only hand out another refused one.
+        let lastRefused = failure.kind == .expiredURL && item.youtubeLoader != nil && attempts == limit - 1
+        let retryServer = (lastRefused || (rung >= 3 && failure.kind != .expiredURL))
+            && item.youtubeLoader?.playbackStream?.client != "server"
         reload(item, engine: engine, position: failure.position,
                fallback: retryServer, delay: delay,
                refreshAddress: failure.kind == .network || failure.kind == .expiredURL)
     }
 
+    /// `waiting` retries for the network: it uses up none of the song's attempts.
     private func reload(_ item: PreparedItem, engine: PlayerEngine, position: TimeInterval,
-                        fallback: Bool, delay: TimeInterval = 0, refreshAddress: Bool = false) {
+                        fallback: Bool, delay: TimeInterval = 0, refreshAddress: Bool = false, waiting: Bool = false) {
         let entry = item.entry
         startWork(engine) { [weak self, weak item] engine, valid in
             if delay > 0 {
                 do { try await Task.sleep(for: .seconds(delay)) } catch { return }
             }
             guard let self, let item, valid(), engine.tracked === item else { return }
-            if item.youtubeLoader != nil, self.attempts >= self.youtubeRetryLimit {
+            if !waiting, item.youtubeLoader != nil, self.attempts >= self.youtubeRetryLimit {
                 engine.finishFailedItem(item, position: position, message: "The stream stopped responding.", permanent: false)
                 return
             }
-            if delay > 0 || item.youtubeLoader != nil { self.attempts += 1 }
+            if !waiting, delay > 0 || item.youtubeLoader != nil { self.attempts += 1 }
             if let id = entry.song.youTubeVideoId {
-                if let failed = item.youtubeLoader?.playbackStream {
+                // A network failure says nothing about the format: do not downgrade it.
+                if !waiting, let failed = item.youtubeLoader?.playbackStream {
                     await YouTubeMusic.shared.prepareRetry(videoId: id, failed: failed)
                 }
             } else if item.resolved.kind == .streaming, !engine.services.isInternetOffline {
@@ -366,6 +416,19 @@ final class PlaybackWatchdog {
                     && engine.currentEntry?.id == entry && self.canRecover(engine)
             }
         }
+    }
+
+    /// Errors that mean "no usable connection right now".
+    static func isConnectivity(_ error: Error?) -> Bool {
+        guard let error else { return false }
+        let nsError = error as NSError
+        if nsError.domain == NSURLErrorDomain {
+            let offline: [URLError.Code] = [.timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost,
+                                            .dnsLookupFailed, .notConnectedToInternet, .internationalRoamingOff,
+                                            .callIsActive, .dataNotAllowed, .secureConnectionFailed]
+            return offline.contains(URLError.Code(rawValue: nsError.code))
+        }
+        return isConnectivity(nsError.userInfo[NSUnderlyingErrorKey] as? Error)
     }
 
     static func classify(_ error: Error?, httpStatus: Int?) -> FailureKind {

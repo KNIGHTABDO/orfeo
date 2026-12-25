@@ -656,7 +656,9 @@ actor YouTubeMusic {
         let sessionVisitor = await visitor()
         try Task.checkCancellation()
         var reasons: [String] = []
-        if let stream = await tryClients(videoId, config: config, visitor: sessionVisitor, reasons: &reasons) { return stream }
+        var answered = false, offline = false
+        if let stream = await tryClients(videoId, config: config, visitor: sessionVisitor, reasons: &reasons,
+                                         answered: &answered, offline: &offline) { return stream }
         try Task.checkCancellation()
         if let stream = await serverStream(videoId: videoId) {
             Task { _ = await store.refreshAfterFailure() }
@@ -666,10 +668,14 @@ actor YouTubeMusic {
         let refreshed = await store.refreshAfterFailure()
         if reasons.contains(where: { $0.contains("LOGIN_REQUIRED") }) {
             let freshVisitor = await visitor(forceNew: true)
-            if let stream = await tryClients(videoId, config: await store.config, visitor: freshVisitor, reasons: &reasons) { return stream }
-        } else if refreshed, let stream = await tryClients(videoId, config: await store.config, visitor: sessionVisitor, reasons: &reasons) {
+            if let stream = await tryClients(videoId, config: await store.config, visitor: freshVisitor, reasons: &reasons,
+                                             answered: &answered, offline: &offline) { return stream }
+        } else if refreshed, let stream = await tryClients(videoId, config: await store.config, visitor: sessionVisitor,
+                                                           reasons: &reasons, answered: &answered, offline: &offline) {
             return stream
         }
+        // Nobody could be reached: that is the network, not the song.
+        if offline, !answered { throw URLError(.notConnectedToInternet) }
         // Reasons read "client: reason"; the client only matters in the log.
         let reason = reasons.last.map { $0.split(separator: ":", maxSplits: 1).last.map(String.init) ?? $0 }
         throw YouTubeError.unavailable(reason?.trimmingCharacters(in: .whitespaces)
@@ -684,10 +690,18 @@ actor YouTubeMusic {
 
     private enum Candidate: Sendable {
         case stream(VerifiedStream)
-        case failed(String)
+        case failed(String, offline: Bool)
     }
 
-    private func tryClients(_ videoId: String, config: YouTubeConfig, visitor: String?, reasons: inout [String]) async -> YTStream? {
+    /// The request never got an answer (as opposed to YouTube saying no).
+    private static func isUnreachable(_ error: Error) -> Bool {
+        guard let code = (error as? URLError)?.code else { return false }
+        return [.timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost, .dnsLookupFailed,
+                .notConnectedToInternet, .internationalRoamingOff, .dataNotAllowed, .secureConnectionFailed].contains(code)
+    }
+
+    private func tryClients(_ videoId: String, config: YouTubeConfig, visitor: String?, reasons: inout [String],
+                            answered: inout Bool, offline: inout Bool) async -> YTStream? {
         var order = config.playerOrder
         if let lastGoodClient, let index = order.firstIndex(of: lastGoodClient) {
             order.remove(at: index)
@@ -702,7 +716,7 @@ actor YouTubeMusic {
         for start in stride(from: 0, to: clients.count, by: 3) {
             if Task.isCancelled { return nil }
             let batch = clients[start ..< min(start + 3, clients.count)]
-            let winner = await withTaskGroup(of: Candidate.self) { group -> (VerifiedStream?, [String]) in
+            let winner = await withTaskGroup(of: Candidate.self) { group -> (VerifiedStream?, [String], [Bool]) in
                 for (key, profile) in batch {
                     group.addTask {
                         do {
@@ -711,11 +725,13 @@ actor YouTubeMusic {
                             }
                             return .stream(try await self.timedPlayer(videoId, key: key, client: profile, visitor: visitor))
                         } catch {
-                            return .failed("\(key): \(error.localizedDescription)")
+                            return .failed("\(key): \(error.localizedDescription)",
+                                           offline: Self.isUnreachable(error))
                         }
                     }
                 }
                 var failures: [String] = []
+                var unreachable: [Bool] = []
                 var longFile: VerifiedStream?
                 for await candidate in group {
                     switch candidate {
@@ -726,14 +742,17 @@ actor YouTubeMusic {
                             continue
                         }
                         group.cancelAll()
-                        return (stream, failures)
-                    case .failed(let reason):
+                        return (stream, failures, unreachable)
+                    case .failed(let reason, let network):
                         failures.append(reason)
+                        unreachable.append(network)
                     }
                 }
-                return (longFile, failures)
+                return (longFile, failures, unreachable)
             }
             reasons.append(contentsOf: winner.1)
+            if winner.2.contains(true) { offline = true }
+            if winner.2.contains(false) { answered = true }
             if let winner = winner.0, !Task.isCancelled {
                 lastGoodClient = winner.stream.client
                 if let head = winner.head { storeHead(head, videoId: videoId) }

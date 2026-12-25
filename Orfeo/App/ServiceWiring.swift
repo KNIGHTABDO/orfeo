@@ -141,9 +141,13 @@ extension AppModel {
             return .wifi
         }
 
-        player.onStarChanged = { [weak self] songId, starred in
+        player.setFavorite = { [weak self] songId, starred in
+            try await self?.library.setStarred(.song, id: songId, starred)
+        }
+
+        player.scrobbler.onPlayed = { [weak self] songId, date in
             Task { @MainActor [weak self] in
-                await self?.library.applyLocalStar(songId: songId, starred: starred)
+                await self?.library.markPlayed(songId: songId, at: date)
             }
         }
 

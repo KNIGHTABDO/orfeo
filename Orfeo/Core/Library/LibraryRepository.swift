@@ -493,16 +493,6 @@ final class LibraryRepository {
         try await setStarred(kind, id: id, !currentlyStarred)
     }
 
-    /// Updates only the local mirror row for a song's star status (used when the server has already been notified).
-    func applyLocalStar(songId: String, starred: Bool) async {
-        guard let database else { return }
-        do {
-            try await write(database, "UPDATE song SET starred = ? WHERE id = ?", [starred ? Date() : nil, songId])
-        } catch {
-            Log.database.error("applyLocalStar failed for \(songId): \(error)")
-        }
-    }
-
     /// Rating 0...5 (0 clears). Songs and albums.
     func setRating(_ kind: StarKind, id: String, rating: Int) async throws {
         guard kind != .artist, !id.hasPrefix(Song.youTubePrefix) else { return }
@@ -510,6 +500,9 @@ final class LibraryRepository {
         let database = try requireDatabase()
         let table = table(for: kind)
         let value = max(0, min(5, rating))
+        // Same guard as hearts: a starred snapshot in flight must not write the old rating back.
+        database.beginStarMutation()
+        defer { database.endStarMutation() }
         let previous: Int? = try await database.pool.read { db in
             try Int.fetchOne(db, sql: "SELECT userRating FROM \(table) WHERE id = ?", arguments: [id])
         }

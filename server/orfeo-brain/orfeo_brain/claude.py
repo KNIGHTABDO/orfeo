@@ -7,7 +7,7 @@ import os
 from . import agy
 
 CLAUDE = os.environ.get("ORFEO_CLAUDE_BIN", os.path.expanduser("~/.local/bin/claude"))
-MODEL = os.environ.get("ORFEO_CLAUDE_MODEL", "claude-sonnet-5-5")
+MODEL = os.environ.get("ORFEO_CLAUDE_MODEL", "claude-sonnet-5-6")
 EFFORT = os.environ.get("ORFEO_CLAUDE_EFFORT", "medium")
 ENABLED = os.environ.get("ORFEO_CLAUDE_FALLBACK", "1").lower() not in ("0", "false", "no")
 

@@ -71,7 +71,7 @@ const DEFAULTS = {
   agyTimeoutMinutes: 10,
   // Claude Code stands in while agy is out of quota or signed out; empty = no fallback.
   claude: path.join(HOME, '.local/bin/claude'),
-  claudeModel: 'claude-sonnet-5-5',
+  claudeModel: 'claude-sonnet-5-6',
   claudeEffort: 'medium',
   director: true,                // Knight writes every plan himself (false = template plan / wait for the brain)
   critic: false,                 // One render per version. Enable only for automatic AI review and revisions.

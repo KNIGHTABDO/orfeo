@@ -1,0 +1,84 @@
+#!/bin/bash
+# Off-site copy of what cannot be made again: pushes to the private GitHub repo orfeo-vault.
+#   music/    audio, lyrics and cover files as they are
+#   artwork/  published animated covers
+#   library/  playlists, plays and favourites as readable JSON
+#   state/    databases and settings, encrypted with the restic key (they hold sign-ins); made once a week
+# Nothing is ever deleted from the vault: a song removed on the server stays here.
+export HOME=/root
+set -euo pipefail
+umask 022
+exec 9>/run/orfeo-vault.lock
+flock -n 9 || exit 1
+VAULT=/home/ubuntu/orfeo-vault MUSIC=/srv/orfeo/music DB=/var/backups/orfeo/db KEY=/etc/orfeo-backup/key
+BATCH=$((900 * 1024 * 1024))   # GitHub refuses pushes over 2 GB
+vault() { sudo -u ubuntu git -C "$VAULT" "$@"; }
+asvault() { rsync -a --chown=ubuntu:ubuntu "$@"; }
+
+vault pull --quiet --ff-only
+
+# GitHub refuses files over 100 MB: say so instead of failing the whole push.
+find "$MUSIC" -path "$MUSIC/.orfeo-artwork" -prune -o -type f -size +95M -print | sed 's/^/too big for GitHub, skipped: /'
+asvault --max-size=95m --exclude='/.orfeo-artwork' --exclude='/.trash' --exclude='.*.tmp' "$MUSIC/" "$VAULT/music/"
+
+python3 - "$DB/data/navidrome/navidrome.db" "$MUSIC/.orfeo-artwork" "$VAULT" <<'PY'
+import json, pathlib, sqlite3, sys
+db, art, vault = sys.argv[1], pathlib.Path(sys.argv[2]), pathlib.Path(sys.argv[3])
+con = sqlite3.connect(f'file:{db}?mode=ro', uri=True)
+con.row_factory = sqlite3.Row
+rows = lambda q, *a: [dict(r) for r in con.execute(q, a)]
+lists = rows('select p.id, p.name, p.comment, u.user_name as owner, p.public from playlist p left join user u on u.id = p.owner_id order by p.name, p.id')
+for p in lists:
+    p['tracks'] = rows('select m.title, m.artist, m.album, m.path from playlist_tracks t join media_file m on m.id = t.media_file_id where t.playlist_id = ? order by t.id', p['id'])
+    if (p['comment'] or '').startswith('KMBACKUP'):    # the app keeps its own backup in a playlist comment; it is in state/
+        p['comment'] = ''
+marks = rows("select u.user_name as user, a.item_type as type, coalesce(m.path, al.name, ar.name) as item, a.play_count, a.play_date, a.rating, a.starred from annotation a "
+             "left join user u on u.id = a.user_id left join media_file m on m.id = a.item_id left join album al on al.id = a.item_id left join artist ar on ar.id = a.item_id "
+             "where a.play_count > 0 or a.rating > 0 or a.starred = 1 order by 1, 2, 3")
+out = vault / 'library'
+out.mkdir(exist_ok=True)
+for name, data in (('playlists.json', lists), ('plays-and-favourites.json', marks)):
+    (out / name).write_text(json.dumps(data, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
+PY
+chown -R ubuntu:ubuntu "$VAULT/library"
+
+# Covers: only the version of each album that is published now.
+if [ -d "$MUSIC/.orfeo-artwork" ]; then
+  python3 - "$DB/data/artwork/queue.db" <<'PY' > /run/orfeo-vault.covers
+import sqlite3, sys
+con = sqlite3.connect(f'file:{sys.argv[1]}?mode=ro', uri=True)
+for album, variant, _ in con.execute("select album_id, variant, max(coalesce(published_at, 0)) from jobs where state = 'published' group by album_id"):
+    for f in ('square.mp4', 'tall.mp4', 'poster.jpg'):
+        print(f'{album}/v{variant}/{f}')
+PY
+  # A cover that was removed by hand is not an error.
+  asvault --max-size=95m --ignore-missing-args --files-from=/run/orfeo-vault.covers "$MUSIC/.orfeo-artwork/" "$VAULT/artwork/"
+fi
+
+if [ ! -e "$VAULT/state/orfeo-state.tar.zst.enc" ] || [ -n "$(find "$VAULT/state/orfeo-state.tar.zst.enc" -mtime +6)" ]; then
+  mkdir -p "$VAULT/state"
+  tar -C / --zstd -cf - --exclude='srv/orfeo/data/*/cache' --exclude='srv/orfeo/data/navidrome/artwork' --exclude='srv/orfeo/data/automix/yt-cache' --exclude='srv/orfeo/data/automix/torch' \
+      --exclude='srv/orfeo/data/dashboard/backups' --exclude='*.db' --exclude='*.db-wal' --exclude='*.db-shm' \
+      srv/orfeo/data srv/orfeo/config srv/orfeo/app srv/orfeo/orfeo-brain var/backups/orfeo/db etc/systemd/system 2>/dev/null \
+    | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass "file:$KEY" -out "$VAULT/state/new.enc"
+  # Prove that it opens before it replaces the old one.
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass "file:$KEY" -in "$VAULT/state/new.enc" | tar --zstd -tf - | grep -q 'navidrome.db$'
+  [ "$(stat -c %s "$VAULT/state/new.enc")" -lt $((95 * 1024 * 1024)) ] || { echo "state archive is too big for GitHub"; exit 1; }
+  mv "$VAULT/state/new.enc" "$VAULT/state/orfeo-state.tar.zst.enc"
+  chown -R ubuntu:ubuntu "$VAULT/state"
+fi
+
+commit() {
+  vault diff --cached --quiet && return 0
+  vault -c user.name=orfeo-server -c user.email=orfeo-server@localhost commit --quiet -m "Backup $(date -u +%F)"
+  vault push --quiet
+}
+size=0
+while IFS= read -r -d '' f; do
+  s=$(stat -c %s "$VAULT/$f" 2>/dev/null || echo 0)
+  if [ $((size + s)) -gt $BATCH ]; then commit; size=0; fi
+  vault add -- "$f"
+  size=$((size + s))
+done < <(vault ls-files -z --others --modified --exclude-standard)
+commit
+echo "vault is up to date: $(vault rev-parse --short HEAD)"

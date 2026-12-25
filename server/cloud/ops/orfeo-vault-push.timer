@@ -1,0 +1,7 @@
+[Unit]
+Description=Nightly off-site copy of Orfeo, after the local backup
+[Timer]
+OnCalendar=*-*-* 04:30:00 UTC
+Persistent=true
+[Install]
+WantedBy=timers.target

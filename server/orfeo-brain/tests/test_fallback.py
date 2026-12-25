@@ -93,7 +93,7 @@ class FallbackTests(unittest.TestCase):
                                                             "message.delta", "message.delta", "run.completed"])
         self.assertEqual(run.events[1]["tool_name"], "library.stats")
         args = self.calls()[-1][1]
-        self.assertEqual(args[args.index("--model") + 1], "claude-sonnet-5-5")
+        self.assertEqual(args[args.index("--model") + 1], "claude-sonnet-5-6")
         self.assertEqual(args[args.index("--effort") + 1], "medium")
         self.assertIn("--dangerously-skip-permissions", args)
         self.ask("again please", "quota")

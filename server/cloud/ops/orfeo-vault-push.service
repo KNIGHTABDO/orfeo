@@ -1,0 +1,11 @@
+[Unit]
+Description=Copy Orfeo's music, covers, playlists and encrypted state to the private GitHub vault
+After=network-online.target orfeo-backup.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/orfeo-vault-push
+Nice=15
+IOSchedulingClass=idle
+TimeoutStartSec=3h

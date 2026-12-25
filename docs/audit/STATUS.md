@@ -35,4 +35,4 @@ Test leftovers removed on 2026-12-25: 4 test songs, playlist "audit-a3 mix", cov
 - [ ] Two agents, two branches (`fix/app`, `fix/server`), no shared files. Notes in `fix-A.md` and `fix-B.md`.
 - [ ] Lead reviews every change, one global CI run, merge to main
 - [ ] Server deploy with a backup first, then release v3
-Needs the user, so not changed by the agents: off-site backup (A3-01), Knight's rights on the server, the Kick widget's key, re-planning the 47 fallback covers (AI quota).
+The user's decisions (2026-12-25): off-site backup goes to the private GitHub repo `orfeo-vault`; Knight keeps full rights on the server and runs on agy (Gemini 4 Helium) with Claude Sonnet as backup, both on medium; the Kick widget is removed completely; the 47 fallback covers are planned again with Gemini and rendered on a vast.ai GPU as on Dec 23 (allowed by the user), afterwards new covers keep rendering on the server.

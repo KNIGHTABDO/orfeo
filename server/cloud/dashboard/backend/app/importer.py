@@ -275,6 +275,22 @@ async def upload_audio(files: list[UploadFile] = File(...)):
     return {"ok": True, "uploaded": saved_items}
 
 
+def _subdomain_flag(domain: str) -> str:
+    """yt-dlp rejects the whole file unless this matches the leading dot, and iOS exports get hostOnly wrong."""
+    return "TRUE" if domain.startswith(".") else "FALSE"
+
+
+def _fix_netscape_line(line: str) -> str:
+    fields = line.split("\t")
+    if len(fields) != 7:
+        return line
+    domain = fields[0].removeprefix("#HttpOnly_")
+    if domain.startswith("#"):
+        return line
+    fields[1] = _subdomain_flag(domain)
+    return "\t".join(fields)
+
+
 def _normalize_cookies_bytes(raw: bytes) -> tuple[bytes, str]:
     """Accept either Netscape cookies.txt or browser-extension JSON export and emit valid Netscape format."""
     text = raw.decode("utf-8", errors="replace").lstrip("\ufeff").strip()
@@ -298,7 +314,6 @@ def _normalize_cookies_bytes(raw: bytes) -> tuple[bytes, str]:
             value = str(c.get("value") or "")
             if not domain or not name:
                 continue
-            include_sub = "FALSE" if c.get("hostOnly") is True else ("TRUE" if domain.startswith(".") else "FALSE")
             path = str(c.get("path") or "/")
             secure = "TRUE" if c.get("secure") else "FALSE"
             exp_raw = c.get("expirationDate", c.get("expires", 0))
@@ -306,12 +321,13 @@ def _normalize_cookies_bytes(raw: bytes) -> tuple[bytes, str]:
                 exp = max(0, int(float(exp_raw or 0)))
             except (TypeError, ValueError):
                 exp = 0
-            lines.append("\t".join((domain, include_sub, path, secure, str(exp), name, value)))
+            lines.append("\t".join((domain, _subdomain_flag(domain), path, secure, str(exp), name, value)))
         if len(lines) <= 3:
             raise HTTPException(status_code=400, detail="No valid cookie entries found in JSON")
         return (("\n".join(lines) + "\n").encode("utf-8"), "json_converted")
 
     norm = text.replace("\r\n", "\n").replace("\r", "\n")
+    norm = "\n".join(_fix_netscape_line(line) for line in norm.split("\n"))
     if not norm.startswith("# Netscape HTTP Cookie File"):
         norm = "# Netscape HTTP Cookie File\n\n" + norm
     return ((norm + "\n").encode("utf-8"), "netscape")

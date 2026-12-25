@@ -13,12 +13,15 @@ struct BackupContent: Codable, Equatable, Sendable {
     var conversations: [String: Data] = [:]
     /// Device kind ("phone" / "pad") → downloaded song ids.
     var downloads: [String: [String]] = [:]
+    /// Deleted Knight chats (file name → when), so a merge cannot bring them back. Absent in older backups, and
+    /// ignored by older apps.
+    var deletedChats: [String: Date]? = nil
     /// Keychain account → `enc1:` ciphertext from the server copy that this device could not open (sealed under a
     /// different password). Never coded on its own: `BackupCodec.encode` folds it back into `secrets` so it survives.
     var undecryptedSecrets: [String: String] = [:]
 
     private enum CodingKeys: String, CodingKey {
-        case defaults, secrets, serverAddresses, conversations, downloads
+        case defaults, secrets, serverAddresses, conversations, downloads, deletedChats
     }
 
     /// Stable fingerprint, used to tell whether anything changed since the last sync.

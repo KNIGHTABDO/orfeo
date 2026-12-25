@@ -6,7 +6,7 @@ enum YouTubeImporter {
     enum Outcome {
         case downloaded(path: String?)
         case failed(String)
-        /// The server accepted the job but stopped answering about it (app suspended, service restarted):
+        /// The server accepted the job but stopped answering about it, or is still busy with it:
         /// the song may well be in the library already.
         case unknown
     }
@@ -40,7 +40,7 @@ enum YouTubeImporter {
             switch job.state {
             case "done": return .downloaded(path: job.path)
             case "failed": return .failed(job.error ?? "The server could not download this song.")
-            default: return .failed("The server is still downloading this song.")
+            default: return .unknown      // still queued or downloading: the server goes on
             }
         } catch {
             Log.api.warning("Add to Navidrome \(videoId) failed: \(error.localizedDescription)")

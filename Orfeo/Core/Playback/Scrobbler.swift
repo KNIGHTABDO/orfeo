@@ -4,12 +4,16 @@ import GRDB
 /// Now-playing + scrobble submission. Failed/offline submissions are parked in `pendingScrobble` and flushed later.
 @MainActor
 final class Scrobbler {
+    /// A library song counted as played: the local mirror and history follow at once.
+    var onPlayed: ((_ songId: String, _ date: Date) -> Void)?
     private var services: PlaybackServices?
     private var database: DatabaseWriter?
     private var song: Song?
     private var startedAt = Date()
     private var played: TimeInterval = 0
     private var submitted = false
+    private var entry: UUID?
+    private var keepsCount = false
     private var isFlushing = false
 
     func configure(services: PlaybackServices, database: DatabaseWriter) {
@@ -18,12 +22,21 @@ final class Scrobbler {
         flushPending()
     }
 
+    /// The queue entry is being loaded at `position`. A reload part-way through keeps what was already counted.
+    func loading(entry id: UUID, at position: TimeInterval) {
+        keepsCount = id == entry && position > 1
+    }
+
     /// A song actually began playing.
-    func begin(_ song: Song) {
+    func begin(_ song: Song, entry id: UUID?) {
         self.song = song
-        startedAt = Date()
-        played = 0
-        submitted = false
+        if !keepsCount {
+            startedAt = Date()
+            played = 0
+            submitted = false
+        }
+        keepsCount = false
+        entry = id
         guard let services, services.settings.scrobblingEnabled, let server = services.server else { return }
         flushPending()
         guard !services.isOffline else { return }
@@ -98,6 +111,7 @@ final class Scrobbler {
 
     private func submit(_ song: Song, at time: Date) {
         submitted = true
+        if !song.isYouTube { onPlayed?(song.id, time) }
         guard let services, let server = services.server else { return }
         let id = song.id
         if services.isOffline {

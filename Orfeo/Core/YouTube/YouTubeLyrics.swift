@@ -10,8 +10,11 @@ actor YouTubeLyrics {
     func lyrics(for song: Song) async -> [StructuredLyrics] {
         if let cached = cache[song.id] { return cached }
         var result: [StructuredLyrics] = []
-        if let lrclib = await lrclib(song) {
-            result = [lrclib]
+        // Only a real answer is remembered; "the network failed" is not "there are none".
+        let (found, answered) = await lrclib(song)
+        var allAnswered = answered
+        if let found {
+            result = [found]
         } else if let videoId = song.youTubeVideoId {
             do {
                 if let text = try await YouTubeMusic.shared.lyrics(videoId: videoId) {
@@ -20,42 +23,48 @@ actor YouTubeLyrics {
                                                offset: nil, line: lines)]
                 }
             } catch {
+                allAnswered = false
                 Log.api.warning("YouTube lyrics for \(videoId) failed: \(error.localizedDescription)")
             }
         }
-        cache[song.id] = result
+        if !result.isEmpty || allAnswered { cache[song.id] = result }
         return result
     }
 
-    private func lrclib(_ song: Song) async -> StructuredLyrics? {
-        guard let artist = song.artist?.components(separatedBy: ", ").first, !artist.isEmpty else { return nil }
+    private func lrclib(_ song: Song) async -> (lyrics: StructuredLyrics?, answered: Bool) {
+        guard let artist = song.artist?.components(separatedBy: ", ").first, !artist.isEmpty else { return (nil, true) }
         var components = URLComponents(string: "https://lrclib.net/api/get")
         var items = [URLQueryItem(name: "artist_name", value: artist), URLQueryItem(name: "track_name", value: song.title)]
         if let album = song.album { items.append(URLQueryItem(name: "album_name", value: album)) }
         if let duration = song.duration { items.append(URLQueryItem(name: "duration", value: String(duration))) }
         components?.queryItems = items
-        guard let url = components?.url else { return nil }
+        guard let url = components?.url else { return (nil, true) }
         var request = URLRequest(url: url, timeoutInterval: 12)
         request.setValue("Orfeo (https://github.com/KNIGHTABDO/orfeo)", forHTTPHeaderField: "User-Agent")
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
-            guard (response as? HTTPURLResponse)?.statusCode == 200,
-                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200,
+                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return (nil, code == 404)
+            }
             if let synced = json["syncedLyrics"] as? String, !synced.isEmpty {
                 let lines = Self.parseLRC(synced)
                 if !lines.isEmpty {
-                    return StructuredLyrics(lang: nil, synced: true, displayArtist: song.artist, displayTitle: song.title,
-                                            offset: nil, line: lines)
+                    return (StructuredLyrics(lang: nil, synced: true, displayArtist: song.artist, displayTitle: song.title,
+                                             offset: nil, line: lines), true)
                 }
             }
             if let plain = json["plainLyrics"] as? String, !plain.isEmpty {
-                return StructuredLyrics(lang: nil, synced: false, displayArtist: song.artist, displayTitle: song.title, offset: nil,
-                                        line: plain.components(separatedBy: .newlines).map { .init(start: nil, value: $0) })
+                let lines = plain.components(separatedBy: .newlines).map { StructuredLyrics.Line(start: nil, value: $0) }
+                return (StructuredLyrics(lang: nil, synced: false, displayArtist: song.artist, displayTitle: song.title,
+                                         offset: nil, line: lines), true)
             }
         } catch {
             Log.api.warning("LRCLIB lookup failed: \(error.localizedDescription)")
+            return (nil, false)
         }
-        return nil
+        return (nil, true)
     }
 
     /// "[01:23.45] text" lines → milliseconds.

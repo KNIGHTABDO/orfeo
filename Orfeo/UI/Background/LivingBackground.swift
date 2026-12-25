@@ -2,8 +2,8 @@ import SwiftUI
 
 /// The living cover-color background: a breathing mesh of the cover's 5 colors with a vignette and grain.
 /// Content only (it sits behind rows and cards); glass controls stay real glass on top.
-/// Animates at up to 30 fps while music plays; freezes to one still frame with Reduce Motion,
-/// Low Power Mode, in the background, behind the full player, or while paused.
+/// Animates while music plays (30 fps in the player, 15 on content screens); freezes to one still frame with
+/// Reduce Motion, Low Power Mode, in the background, behind the full player or a sheet, or while paused.
 struct LivingBackground: View {
     enum Source: Equatable {
         case nowPlaying
@@ -32,6 +32,7 @@ struct LivingBackground: View {
     @State private var fadeStart = Date.distantPast
     @State private var fading = false
     @State private var visible = false
+    @State private var isCovered = false
     /// The field runs on its own clock, stopped while frozen, so it resumes where it was instead of jumping.
     @State private var frozenSince: Date?
     @State private var frozenTotal: TimeInterval = 0
@@ -53,7 +54,9 @@ struct LivingBackground: View {
 
         GeometryReader { geo in
             let aspect = Float(geo.size.width / max(1, geo.size.height))
-            TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !visible || (isFrozen && !fading))) { timeline in
+            // The slow field reads the same at half rate behind lists and glass bars.
+            TimelineView(.animation(minimumInterval: 1.0 / (isPlayerSurface ? 30 : 15),
+                                    paused: !visible || isCovered || (isFrozen && !fading))) { timeline in
                 let now = timeline.date
                 let k = fromColors == nil ? 1 : LivingField.ease(Float(min(1, now.timeIntervalSince(fadeStart) / Self.fade)))
                 let colors = fromColors.map { LivingField.mix($0, toColors, k) } ?? toColors
@@ -66,7 +69,8 @@ struct LivingBackground: View {
             }
         }
         .overlay { vignette(light: light) }
-        .overlay { GrainOverlay(opacity: light ? 0.04 : 0.08) }
+        .overlay { GrainOverlay(opacity: light ? 0.015 : 0.025) }
+        .background { CoverProbe(isCovered: $isCovered) }
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -87,7 +91,7 @@ struct LivingBackground: View {
     }
 
     private var isFrozen: Bool {
-        isHeld || !isVisuallyActive || lowPower.isOn || (!player.isPlaying && !Self.demoAlwaysAnimate)
+        isHeld || isCovered || !isVisuallyActive || lowPower.isOn || (!player.isPlaying && !Self.demoAlwaysAnimate)
             || (!isPlayerSurface && ui?.isPlayerPresented == true)
     }
 

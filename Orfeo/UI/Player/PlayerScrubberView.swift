@@ -146,7 +146,7 @@ struct PlayerScrubberView: View {
 
                 let remaining = max(0, player.duration - displayTime)
                 Text(player.duration > 0 ? (showTotalTime ? KMFormat.duration(player.duration) : "-\(KMFormat.duration(remaining))") : "--:--")
-                    .contentShape(Rectangle())
+                    .hitTarget(horizontal: 8, vertical: 15)
                     .onTapGesture { showTotalTime.toggle() }
                     .help("Tap to switch remaining time and duration")
                     .accessibilityLabel(showTotalTime ? "Total Duration" : "Remaining Time")

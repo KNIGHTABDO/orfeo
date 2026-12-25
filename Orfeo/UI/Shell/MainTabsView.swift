@@ -201,12 +201,20 @@ struct MainTabsView: View {
 
     private func keepSelectedTabValid(for sizeClass: UserInterfaceSizeClass?) {
         if sizeClass == .compact {
-            if case .section = ui.selectedTab {
+            // The open page goes along: the section becomes the first page pushed on the library hub.
+            if case .section(let section) = ui.selectedTab {
+                nav.library = [section] + nav.binding(for: section).wrappedValue
                 ui.selectedTab = .library
             }
         } else if sizeClass == .regular {
             if ui.selectedTab == .library {
-                ui.selectedTab = .section(.albums)
+                if let first = nav.library.first, Self.libraryItems.contains(where: { $0.route == first }) {
+                    nav.binding(for: first).wrappedValue = Array(nav.library.dropFirst())
+                    ui.selectedTab = .section(first)
+                } else {
+                    if !nav.library.isEmpty { nav.albums = nav.library }
+                    ui.selectedTab = .section(.albums)
+                }
             }
         }
     }

@@ -41,6 +41,8 @@ struct KnightConversation: Codable, Hashable, Identifiable, Sendable {
 @MainActor @Observable
 final class KnightConversationStore {
     var conversations: [KnightConversation] = []
+    /// Called before chats are removed, so whoever is working in one can stop.
+    @ObservationIgnored var willDelete: ((Set<String>) -> Void)?
 
     private var directoryURL: URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -90,7 +92,9 @@ final class KnightConversationStore {
     }
 
     func delete(conversationId: String) {
+        willDelete?([conversationId])
         conversations.removeAll(where: { $0.id == conversationId })
+        DeletedChats.record([conversationId])
         let file = directoryURL.appendingPathComponent("\(conversationId).json")
         try? FileManager.default.removeItem(at: file)
         NotificationCenter.default.post(name: .knightBackupContentChanged, object: nil)
@@ -98,7 +102,9 @@ final class KnightConversationStore {
 
     func delete(conversationIds: Set<String>) {
         guard !conversationIds.isEmpty else { return }
+        willDelete?(conversationIds)
         conversations.removeAll(where: { conversationIds.contains($0.id) })
+        DeletedChats.record(conversationIds)
         for id in conversationIds {
             let file = directoryURL.appendingPathComponent("\(id).json")
             try? FileManager.default.removeItem(at: file)
@@ -131,6 +137,8 @@ final class KnightConversationStore {
     }
 
     func deleteAll() {
+        willDelete?(Set(conversations.map(\.id)))
+        DeletedChats.record(conversations.map(\.id))
         conversations.removeAll()
         let url = directoryURL
         if let files = try? FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {

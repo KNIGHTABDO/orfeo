@@ -166,7 +166,10 @@ struct AlbumDetailView: View {
 
             if let artist = album.artist, !artist.isEmpty {
                 if let artistId = album.artistId, !artistId.isEmpty {
-                    NavigationLink(value: Route.artist(artistId)) {
+                    // A link here would be drawn as a full-width list row with an arrow.
+                    Button {
+                        ui.open(.artist(artistId))
+                    } label: {
                         Text(artist)
                             .font(.system(size: 20, weight: .regular))
                             .foregroundStyle(Theme.accent)

@@ -115,6 +115,7 @@ struct YTDiscoverView: View {
                             .foregroundStyle(selected ? Color.white : Theme.label)
                             .padding(.horizontal, 16)
                             .frame(height: 34)
+                            .hitTarget(vertical: 5)
                             .background {
                                 if selected {
                                     Capsule()
@@ -125,7 +126,6 @@ struct YTDiscoverView: View {
                                         .fill(Theme.label.opacity(0.1))
                                 }
                             }
-                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selected ? .isSelected : [])
@@ -157,6 +157,7 @@ struct YTDiscoverView: View {
                             .foregroundStyle(selected ? Theme.accent : Theme.secondaryLabel)
                             .padding(.horizontal, 12)
                             .frame(height: 28)
+                            .hitTarget(vertical: 8)
                             .background {
                                 Capsule()
                                     .fill(selected ? Theme.accent.opacity(0.18) : Theme.label.opacity(0.06))
@@ -167,7 +168,6 @@ struct YTDiscoverView: View {
                                         .stroke(Theme.accent.opacity(0.4), lineWidth: 1)
                                 }
                             }
-                            .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selected ? .isSelected : [])

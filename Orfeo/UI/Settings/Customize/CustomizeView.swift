@@ -13,6 +13,11 @@ struct CustomizeView: View {
         "#FA2D48", "#FF375F", "#FF2D55", "#AF52DE", "#5E5CE6", "#007AFF", "#00E5FF", "#30B0C7",
         "#1FA187", "#34C759", "#A4D65E", "#FFCC00", "#D4AF37", "#E8A33D", "#FF9500", "#E5E5EA"
     ]
+    /// Spoken names, in the order of `swatches`.
+    private static let swatchNames = [
+        "Orfeo Red", "Pink Red", "Raspberry", "Purple", "Indigo", "Blue", "Cyan", "Teal",
+        "Jade", "Green", "Lime", "Yellow", "Gold", "Amber", "Orange", "White"
+    ]
 
     var body: some View {
         @Bindable var looks = looks
@@ -110,6 +115,8 @@ struct CustomizeView: View {
     private func swatch(_ hex: String, look: Binding<Look>) -> some View {
         let color = Color(hex: hex) ?? .red
         let selected = look.wrappedValue.accentHex.caseInsensitiveCompare(hex) == .orderedSame
+        let mark: Color = hex == "#E5E5EA" ? .black : .white
+        let name = Self.swatches.firstIndex(of: hex).map { Self.swatchNames[$0] } ?? hex
         return Button {
             withAnimation(.snappy) { look.wrappedValue.accentHex = hex }
             Haptics.selection()
@@ -119,14 +126,15 @@ struct CustomizeView: View {
                 .frame(width: 34, height: 34)
                 .overlay {
                     if selected {
-                        Circle().strokeBorder(.white, lineWidth: 3)
-                        Image(systemName: "checkmark").font(.footnote.bold()).foregroundStyle(.white)
+                        Circle().strokeBorder(mark, lineWidth: 3)
+                        Image(systemName: "checkmark").font(.footnote.bold()).foregroundStyle(mark)
                     }
                 }
                 .shadow(color: selected ? color.opacity(0.6) : .clear, radius: 6)
+                .hitTarget(horizontal: 5, vertical: 5)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(hex)
+        .accessibilityLabel(name)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 

@@ -6,7 +6,13 @@ enum HermesEvent: Sendable, Equatable {
     case toolStarted(id: String, name: String, argumentsJSON: String)
     case toolFinished(id: String, failed: Bool)
     case completed(fullText: String)
+    case cancelled(fullText: String)
     case failed(String)
+}
+
+enum HermesError: Error {
+    /// The server no longer knows the run (runs are pruned after a week).
+    case runNotFound
 }
 
 struct RunStartResponse: Codable, Sendable {
@@ -23,8 +29,9 @@ struct RunStatusResponse: Codable, Sendable {
     let completed: Bool?
     let output: String?
 
+    /// `completed` only says the run is over, so failed and stopped runs set it too.
     var isCompleted: Bool {
-        completed == true || status == "completed"
+        status == "completed" || (status == nil && completed == true)
     }
 }
 
@@ -40,7 +47,7 @@ actor HermesClient {
         self.apiKey = apiKey
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 600
-        config.timeoutIntervalForResource = 900
+        config.timeoutIntervalForResource = 1500    // the server lets a run take 1200 s
         self.session = URLSession(configuration: config)
     }
 
@@ -49,7 +56,7 @@ actor HermesClient {
         self.apiKey = settings.apiKey
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 600
-        config.timeoutIntervalForResource = 900
+        config.timeoutIntervalForResource = 1500    // the server lets a run take 1200 s
         self.session = URLSession(configuration: config)
     }
 
@@ -149,6 +156,7 @@ actor HermesClient {
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
         }
+        if httpResponse.statusCode == 404 { throw HermesError.runNotFound }
         guard (200...299).contains(httpResponse.statusCode) else {
             let code = httpResponse.statusCode
             let errStr = String(data: data, encoding: .utf8) ?? "Server returned status \(code)"
@@ -208,8 +216,6 @@ actor HermesClient {
                     }
 
                     var accumulatedText = ""
-                    var hasEmittedCompleted = false
-                    var hasFailed = false
                     var lastToolId: String? = nil
 
                     eventLoop: for try await line in bytes.lines {
@@ -233,7 +239,6 @@ actor HermesClient {
                                 ?? json["error"] as? String
                                 ?? json["message"] as? String
                                 ?? "Run failed"
-                            hasFailed = true
                             continuation.yield(.failed(msg))
                             continue
                         }
@@ -249,8 +254,11 @@ actor HermesClient {
                             // Ignore as specified
                             break
 
+                        case "run.cancelled":
+                            continuation.yield(.cancelled(fullText: (json["output"] as? String) ?? accumulatedText))
+                            break eventLoop
+
                         case "run.completed":
-                            hasEmittedCompleted = true
                             let output = (json["output"] as? String) ?? accumulatedText
                             continuation.yield(.completed(fullText: output))
                             break eventLoop
@@ -322,9 +330,7 @@ actor HermesClient {
                         }
                     }
 
-                    if !hasEmittedCompleted && !hasFailed { // a failed run must not end as a completed reply
-                        continuation.yield(.completed(fullText: accumulatedText))
-                    }
+                    // A stream that ends without the run's verdict was cut: the caller asks the server.
                     continuation.finish()
                 } catch is CancellationError {
                     continuation.finish()

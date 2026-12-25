@@ -13,7 +13,7 @@ struct ShellBannersPresenter: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onAppear { ToastWindow.shared.install(ui: ui) }
+            .background { WindowSceneReader { ToastWindow.shared.install(ui: ui, in: $0) } }
             .overlay(alignment: .top) {
                 if isActive {
                     VStack(spacing: 8) {

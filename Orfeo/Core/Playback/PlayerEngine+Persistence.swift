@@ -19,6 +19,8 @@ extension PlayerEngine {
 
     func saveQueueNow(synchronous: Bool = false) {
         guard currentRadio == nil else { return }
+        // Still restoring: an empty queue here means "not loaded yet", never "erase the saved one".
+        if order.isEmpty, queueRestoreTask != nil { return }
         guard !order.isEmpty else {
             let signature = QueueSignature.empty
             if lastSavedQueueSignature != signature {

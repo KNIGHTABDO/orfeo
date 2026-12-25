@@ -63,15 +63,16 @@ struct PlayerArtworkStage: View {
     @ViewBuilder
     private func cover(radius: Double?, size: CGFloat) -> some View {
         let shape = radius.map { AnyShape(RoundedRectangle(cornerRadius: $0, style: .continuous)) } ?? AnyShape(Circle())
-        if let animatedVideoURL {
-            AnimatedArtworkView(url: animatedVideoURL)
-                .frame(width: size, height: size)
-                .clipShape(shape)
-        } else {
+        ZStack {
+            // Always there: the clip fades in over it, and a clip that can't play leaves the cover.
             ArtworkView(coverArt: song.coverArt, pointSize: size, cornerRadius: radius ?? 0, isCircle: false)
-                .frame(width: size, height: size)
-                .clipShape(shape)
+            if let animatedVideoURL {
+                AnimatedArtworkView(url: animatedVideoURL)
+                    .id(animatedVideoURL)
+            }
         }
+        .frame(width: size, height: size)
+        .clipShape(shape)
     }
 }
 

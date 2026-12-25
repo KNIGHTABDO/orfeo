@@ -11,7 +11,7 @@ final class AudioSessionController: NSObject, CXCallObserverDelegate {
     var onActivationFailed: ((String) -> Void)?
     var keepsPlayingOnRouteDisconnect: (() -> Bool)?
     var isCapturing = false
-    var onRouteLost: ((_ headphones: Bool) -> Void)?
+    var onRouteLost: ((_ external: Bool) -> Void)?
     var onNewDeviceAvailable: (() -> Void)?
     var onMediaServicesReset: (() -> Void)?
 
@@ -41,10 +41,11 @@ final class AudioSessionController: NSObject, CXCallObserverDelegate {
         tokens.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
             let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
             let route = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
-            let headphones = route?.outputs.contains {
-                [.headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP].contains($0.portType)
+            // Anything but the device's own speaker: headphones, car, USB, AirPlay, HDMI.
+            let external = route?.outputs.contains {
+                ![.builtInSpeaker, .builtInReceiver].contains($0.portType)
             } ?? false
-            MainActor.assumeIsolated { self?.handleRouteChange(reason: reason, headphones: headphones) }
+            MainActor.assumeIsolated { self?.handleRouteChange(reason: reason, external: external) }
         })
         tokens.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -139,11 +140,11 @@ final class AudioSessionController: NSObject, CXCallObserverDelegate {
         }
     }
 
-    private func handleRouteChange(reason: UInt?, headphones: Bool) {
+    private func handleRouteChange(reason: UInt?, external: Bool) {
         guard let reason, let why = AVAudioSession.RouteChangeReason(rawValue: reason) else { return }
         switch why {
         case .oldDeviceUnavailable:
-            onRouteLost?(headphones)
+            onRouteLost?(external)
         case .newDeviceAvailable:
             onNewDeviceAvailable?()
         default:

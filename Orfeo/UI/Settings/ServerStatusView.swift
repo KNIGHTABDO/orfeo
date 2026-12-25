@@ -180,7 +180,13 @@ struct ServerStatusView: View {
                 let (s, e) = try await (scan, exts)
                 self.scanStatus = s
                 self.extensions = e
-                self.isScanning = s.scanning
+                // A scan already running is followed like one started here.
+                if s.scanning && !isScanning {
+                    isScanning = true
+                    Task { await followScan(client) }
+                } else {
+                    self.isScanning = s.scanning
+                }
             } catch {
                 self.errorMessage = error.localizedDescription
             }
@@ -195,6 +201,16 @@ struct ServerStatusView: View {
         do {
             let started = try await client.startScan(fullScan: full)
             self.scanStatus = started
+        } catch {
+            errorMessage = error.localizedDescription
+            isScanning = false
+            return
+        }
+        await followScan(client)
+    }
+
+    private func followScan(_ client: SubsonicClient) async {
+        do {
             while isScanning && !Task.isCancelled {
                 try await Task.sleep(nanoseconds: 2_000_000_000)
                 let current = try await client.getScanStatus()

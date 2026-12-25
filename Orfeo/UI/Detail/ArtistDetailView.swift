@@ -73,7 +73,8 @@ struct ArtistDetailView: View {
     ) -> some View {
         let localArtistsById = Dictionary(allArtists.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let similarArtists = (artistInfo?.similarArtist ?? []).compactMap { localArtistsById[$0.id] }
-        let byRelease = albums.sorted { Self.releaseKey($0) > Self.releaseKey($1) }
+        // Keys built once: formatting dates inside the comparator ran on every redraw, many times per album.
+        let byRelease = albums.map { (key: Self.releaseKey($0), album: $0) }.sorted { $0.key > $1.key }.map(\.album)
         let fullAlbums = byRelease.filter { ($0.songCount ?? 0) > 3 }
         let singles = byRelease.filter { ($0.songCount ?? 0) <= 3 }
 

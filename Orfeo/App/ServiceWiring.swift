@@ -141,14 +141,22 @@ extension AppModel {
             return .wifi
         }
 
-        player.onStarChanged = { [weak self] songId, starred in
+        player.setFavorite = { [weak self] songId, starred in
+            try await self?.library.setStarred(.song, id: songId, starred)
+        }
+
+        player.scrobbler.onPlayed = { [weak self] songId, date in
             Task { @MainActor [weak self] in
-                await self?.library.applyLocalStar(songId: songId, starred: starred)
+                await self?.library.markPlayed(songId: songId, at: date)
             }
         }
 
         library.onSongStarChanged = { [weak self] songId, starred in
             self?.player.songStarChanged(songId: songId, starred: starred)
+        }
+
+        library.onSongRatingChanged = { [weak self] songId, rating in
+            self?.player.songRatingChanged(songId: songId, rating: rating)
         }
 
         addSessionObserver { app in
@@ -183,6 +191,8 @@ extension AppModel {
             }
             app.player.servicesDidChange()
             app.updateAutoDownloads()
+            // Import watches cut off by a quit pick up again (and register for later foregrounds).
+            if app.client != nil { ArrivalWatcher.shared.resumePendingWatches() }
         }
 
         observeSettings()

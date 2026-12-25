@@ -9,7 +9,8 @@ enum ToolStepLabel {
 
     /// Derives a friendly label and SF Symbol from the tool name and arguments JSON string.
     static func label(for name: String, argumentsJSON: String) -> Info {
-        let lowerName = name.lowercased()
+        // A chained command arrives named after its first word, separator included ("library.stats;").
+        let lowerName = name.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ";&| "))
         let lowerArgs = argumentsJSON.lowercased()
 
         var command = ""
@@ -43,7 +44,7 @@ enum ToolStepLabel {
         if lowerName == "skill_view" || combined.contains("skill_view") {
             return Info(label: "Reading music skill", systemImage: "book")
         }
-        if combined.contains("web_search") || combined.contains("browser") {
+        if combined.contains("web_search") || combined.contains("search_web") || combined.contains("browser") {
             return Info(label: "Searching the web", systemImage: "globe")
         }
         return Info(label: lowerName == "terminal" ? "Running a command" : "Using a tool", systemImage: "gearshape")

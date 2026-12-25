@@ -155,6 +155,10 @@ extension AppModel {
             self?.player.songStarChanged(songId: songId, starred: starred)
         }
 
+        library.onSongRatingChanged = { [weak self] songId, rating in
+            self?.player.songRatingChanged(songId: songId, rating: rating)
+        }
+
         addSessionObserver { app in
             ArtworkLoader.configure(provider: app.client)
             OrfeoArtworkSource.configure(client: app.client)

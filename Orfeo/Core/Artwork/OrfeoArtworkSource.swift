@@ -46,7 +46,8 @@ enum OrfeoArtworkSource {
         request.httpMethod = "HEAD"
         do {
             let (_, response) = try await URLSession.shared.data(for: request)
-            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return .unavailable }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  http.mimeType?.lowercased().hasPrefix("video/") == true else { return .unavailable }
             return .published(etag: http.value(forHTTPHeaderField: "ETag"), length: http.expectedContentLength)
         } catch {
             Log.info("generated artwork unreachable: \(error.localizedDescription)", .artwork)
@@ -69,8 +70,16 @@ enum OrfeoArtworkSource {
                 Log.warning("generated artwork: HTTP \(code)", .artwork)
                 return .failed
             }
+            // A proxy without this route answers 200 with a web page.
+            let part = destination.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".part.mp4")
+            try FileManager.default.moveItem(at: temp, to: part)
+            guard await HLSArtwork.isPlayableVideo(part) else {
+                try? FileManager.default.removeItem(at: part)
+                Log.warning("generated artwork: not a video", .artwork)
+                return .failed
+            }
             try? FileManager.default.removeItem(at: destination)
-            try FileManager.default.moveItem(at: temp, to: destination)
+            try FileManager.default.moveItem(at: part, to: destination)
             return .saved(etag: http?.value(forHTTPHeaderField: "ETag"))
         } catch {
             // The factory lives on a laptop that is often asleep; that is normal, not an error for the user.

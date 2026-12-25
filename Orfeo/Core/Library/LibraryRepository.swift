@@ -31,6 +31,7 @@ final class LibraryRepository {
     @ObservationIgnored private var syncEngine: SyncEngine?
     @ObservationIgnored var isOfflineProvider: () -> Bool = { false }
     @ObservationIgnored var onSongStarChanged: ((String, Bool) -> Void)?
+    @ObservationIgnored var onSongRatingChanged: ((String, Int) -> Void)?
 
     @ObservationIgnored private var cache: [String: AnyObject] = [:]
     @ObservationIgnored private var cacheOrder: [String] = []
@@ -509,6 +510,9 @@ final class LibraryRepository {
         try await write(database, "UPDATE \(table) SET userRating = ? WHERE id = ?", [value == 0 ? nil : value, id])
         do {
             try await client.setRating(id: id, rating: value)
+            if kind == .song {
+                onSongRatingChanged?(id, value)
+            }
         } catch {
             do {
                 try await write(database, "UPDATE \(table) SET userRating = ? WHERE id = ?", [previous, id])

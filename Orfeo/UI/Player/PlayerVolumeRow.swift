@@ -120,7 +120,7 @@ struct PlayerVolumeRow: View {
                 .font(.system(size: 13))
                 .foregroundStyle(Color.white.opacity(0.75))
                 .frame(width: 28, height: 32)
-                .contentShape(Rectangle())
+                .hitTarget(horizontal: 8, vertical: 6)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)

@@ -24,6 +24,8 @@ private struct YTPlaylistTracks: View {
     @State private var pageError: String?
     @State private var work: Task<Void, Never>?
     @State private var pendingQueue: [UUID]?
+    /// Add All or Shuffle is waiting for the last page: leaving the page must not drop it.
+    @State private var actionWaiting = false
 
     init(page: YTPlaylistPage) {
         _page = State(initialValue: page)
@@ -78,7 +80,7 @@ private struct YTPlaylistTracks: View {
             }
         }
         .onDisappear {
-            if pendingQueue == nil { work?.cancel() }
+            if pendingQueue == nil && !actionWaiting { work?.cancel() }
         }
         .onChange(of: app.accountActivation) { work?.cancel() }
     }
@@ -101,6 +103,7 @@ private struct YTPlaylistTracks: View {
             return
         }
         isLoading = true
+        actionWaiting = action != nil
         pageError = nil
         let account = app.accountActivation
         work = Task {
@@ -110,15 +113,18 @@ private struct YTPlaylistTracks: View {
                     player.refillStationIfNeeded()
                 }
                 pendingQueue = nil
+                actionWaiting = false
                 isLoading = false
                 work = nil
             }
             do {
-                while let token = page.continuation {
+                // Worked on a copy: the page's own state is gone once the view is popped.
+                var loaded = page
+                while let token = loaded.continuation {
                     let next = try await YouTubeMusic.shared.continuePlaylist(token: token)
                     guard !Task.isCancelled, account == app.accountActivation else { return }
                     seenTokens.insert(token)
-                    page.songs += next.songs
+                    loaded.songs += next.songs
                     if let ids = pendingQueue {
                         if player.order.map(\.id) == ids {
                             player.enqueue(next.songs.map(\.song))
@@ -127,10 +133,11 @@ private struct YTPlaylistTracks: View {
                             pendingQueue = nil
                         }
                     }
-                    page.continuation = next.continuation.flatMap { seenTokens.contains($0) ? nil : $0 }
+                    loaded.continuation = next.continuation.flatMap { seenTokens.contains($0) || $0 == token ? nil : $0 }
+                    page = loaded
                     if !all && pendingQueue == nil { break }
                 }
-                action?(page.songs.map(\.song))
+                action?(loaded.songs.map(\.song))
             } catch {
                 guard !Task.isCancelled, account == app.accountActivation else { return }
                 Log.api.warning("YouTube playlist continuation failed: \(error.localizedDescription)")

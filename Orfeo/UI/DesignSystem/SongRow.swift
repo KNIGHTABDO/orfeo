@@ -73,7 +73,7 @@ struct SongRow<MenuContent: View>: View {
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(Theme.secondaryLabel)
                         .frame(width: 32, height: 40)
-                        .contentShape(Rectangle())
+                        .hitTarget(horizontal: 6, vertical: 2)
                 }
                 .accessibilityLabel("More")
             }
@@ -86,6 +86,7 @@ struct SongRow<MenuContent: View>: View {
         switch leading {
         case .artwork(let id):
             ArtworkView(coverArt: id, pointSize: 48, cornerRadius: 6)
+                .accessibilityHidden(true)      // decoration; a row's tap trait would make it a nameless button
                 .overlay {
                     if isPlaying {
                         RoundedRectangle(cornerRadius: 6, style: .continuous).fill(.black.opacity(0.45))

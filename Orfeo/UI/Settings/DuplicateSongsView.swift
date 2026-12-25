@@ -98,8 +98,11 @@ struct DuplicateSongsView: View {
 
     private func load() async {
         let found = await library.duplicateSongGroups()
+        // Preselect only copies not shown before: what the user unticked stays unticked.
+        let known = Set((groups ?? []).flatMap { $0.map(\.id) })
+        let extras = Set(found.flatMap { $0.dropFirst().map(\.id) })
+        selected = selected.intersection(found.flatMap { $0.map(\.id) }).union(extras.subtracting(known))
         groups = found
-        selected = Set(found.flatMap { $0.dropFirst().map(\.id) })
     }
 
     private func remove() {

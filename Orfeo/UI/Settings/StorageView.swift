@@ -213,13 +213,20 @@ struct StorageView: View {
 
     private func refreshSizes() {
         storageManager?.refresh()
-        animatedArtworkSize = calculateFolderSize(animatedArtworkURL)
-        do {
-            let disk = try DataCache(name: "com.knightabdo.knightmusic.artwork")
-            imageCacheSize = disk.totalSize
-        } catch {
-            Log.artwork.warning("Failed to open DataCache in StorageView: \(error)")
-            imageCacheSize = 0
+        let folder = animatedArtworkURL
+        Task {
+            // Walking thousands of cached files is too slow for the main thread.
+            let sizes = await Task.detached(priority: .userInitiated) { () -> (clips: Int, images: Int) in
+                let clips = Self.calculateFolderSize(folder)
+                do {
+                    return (clips, try DataCache(name: "com.knightabdo.knightmusic.artwork").totalSize)
+                } catch {
+                    Log.artwork.warning("Failed to open DataCache in StorageView: \(error)")
+                    return (clips, 0)
+                }
+            }.value
+            animatedArtworkSize = sizes.clips
+            imageCacheSize = sizes.images
         }
     }
 
@@ -228,7 +235,7 @@ struct StorageView: View {
         return caches.appendingPathComponent("AnimatedArtwork", isDirectory: true)
     }
 
-    private func calculateFolderSize(_ url: URL) -> Int {
+    private nonisolated static func calculateFolderSize(_ url: URL) -> Int {
         guard let enumerator = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles]) else {
             return 0
         }

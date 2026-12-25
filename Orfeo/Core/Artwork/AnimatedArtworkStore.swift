@@ -39,6 +39,7 @@ actor AnimatedArtworkStore {
     private var indexLoaded = false
     private var inflight: [String: Task<AnimatedArtwork?, Never>] = [:]
     private var revisiting: Set<String> = []
+    private var playable: Set<String> = []
     private let log = Logger(subsystem: "com.knightabdo.knightmusic", category: "animated-artwork")
 
     init() {
@@ -102,7 +103,17 @@ actor AnimatedArtworkStore {
     }
 
     func resolve(_ request: AnimatedArtworkRequest, allowDownload: Bool) async -> AnimatedArtwork? {
-        if let hit = cached(albumId: request.albumId) {
+        if var hit = cached(albumId: request.albumId) {
+            // Once per launch: earlier builds could save a web page as a clip and keep it for good.
+            if !playable.contains(request.albumId) {
+                if await HLSArtwork.isPlayableVideo(hit.squareVideoURL) {
+                    playable.insert(request.albumId)
+                } else {
+                    delete(albumId: request.albumId)
+                    return await resolve(request, allowDownload: allowDownload)
+                }
+                hit = cached(albumId: request.albumId) ?? hit
+            }
             if allowDownload { revisit(request) }
             return hit
         }

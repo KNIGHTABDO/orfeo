@@ -766,6 +766,12 @@ final class PlayerEngine {
         updateCurrentSong { $0.starred = starred ? Date() : nil }
     }
 
+    /// A rating made elsewhere (a song menu) reaches the stars and the menu checkmark of the current song.
+    func songRatingChanged(songId: String, rating: Int) {
+        guard currentSong?.id == songId else { return }
+        updateCurrentSong { $0.userRating = rating == 0 ? nil : rating }
+    }
+
     private func updateCurrentSong(_ change: (inout Song) -> Void) {
         guard var song = currentSong else { return }
         change(&song)

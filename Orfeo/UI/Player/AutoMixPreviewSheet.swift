@@ -257,7 +257,7 @@ struct AutoMixPreviewSheet: View {
             }
             HStack(spacing: 14) {
                 legend(color: Theme.accent, text: mix.from.title)
-                legend(color: .white, text: mix.to.title)
+                legend(color: Theme.label, text: mix.to.title)
             }
         }
         .padding(16)
@@ -467,7 +467,7 @@ private struct AutoMixTimeline: View {
 
             // Overlap band
             let band = CGRect(x: x(0), y: 0, width: max(x(overlap) - x(0), 1), height: base)
-            context.fill(Path(roundedRect: band, cornerRadius: 6), with: .color(.white.opacity(0.06)))
+            context.fill(Path(roundedRect: band, cornerRadius: 6), with: .color(Theme.label.opacity(0.06)))
 
             // A: from `before` seconds ahead of the blend to its stop, real time -> A media time
             drawDeck(context: &context, size: size, base: base, x: x,
@@ -476,7 +476,7 @@ private struct AutoMixTimeline: View {
             // B: from its start to `after` seconds past the overlap
             drawDeck(context: &context, size: size, base: base, x: x,
                      realRange: (0, t1), media: { b.start + $0 * rateB },
-                     summary: summaryB, gain: b.gain, color: .white)
+                     summary: summaryB, gain: b.gain, color: Theme.label)
 
             // Markers
             let handoff = ((a.handoff ?? a.start) - a.start) / rateA
@@ -528,8 +528,8 @@ private struct AutoMixTimeline: View {
         var line = Path()
         line.move(to: CGPoint(x: px, y: 4))
         line.addLine(to: CGPoint(x: px, y: base))
-        context.stroke(line, with: .color(.white.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-        context.draw(Text(label).font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.white.opacity(0.7)),
+        context.stroke(line, with: .color(Theme.label.opacity(0.35)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+        context.draw(Text(label).font(.system(size: 10, weight: .semibold)).foregroundStyle(Theme.label.opacity(0.7)),
                      at: CGPoint(x: px, y: base + 10))
     }
 

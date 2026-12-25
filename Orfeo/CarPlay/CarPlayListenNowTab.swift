@@ -90,7 +90,8 @@ final class CarPlayListenNowTab {
             }
 
             let imageRow = CPListImageRowItem(text: "Recently Played", images: images)
-            imageRow.userInfo = "recently-played-row"
+            // The albums are part of the identity: `areSectionsEqual` only replaces a row whose userInfo changed.
+            imageRow.userInfo = "recently-played-row:" + recentAlbums.map { "\($0.id)=\($0.coverArt ?? "")" }.joined(separator: ",")
 
             imageRow.handler = { [weak coordinator, weak self] _, completion in
                 defer { completion() }
@@ -114,12 +115,14 @@ final class CarPlayListenNowTab {
             }
 
             for (index, album) in recentAlbums.enumerated() {
-                _ = coordinator.artwork.loadCover(art: album.coverArt, targetSize: rowTargetSize, scale: scale, placeholderSymbol: "square.stack", for: template) { [weak imageRow] loaded in
+                let initial = coordinator.artwork.loadCover(art: album.coverArt, targetSize: rowTargetSize, scale: scale, placeholderSymbol: "square.stack", for: template) { [weak imageRow] loaded in
                     guard let imageRow, images.indices.contains(index) else { return }
                     images[index] = loaded
                     imageRow.update(images)
                 }
+                images[index] = initial     // an already cached cover is only returned, never called back
             }
+            imageRow.update(images)
 
             sections.append(CPListSection(items: [imageRow]))
         }

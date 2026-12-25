@@ -38,6 +38,7 @@ export function fallbackPlan(facts, colors = [], note = null, avoid = []) {
     albumId: facts?.id ?? null,
     idea: `Fallback: the cover comes alive with ${hero}: ${motion}.${note ? ' ' + note : ''}`,
     concept: `fallback ${hero}`,
+    fallback: true,               // planned again later: artworkctl replan-fallbacks
     techniques: ['video', hero, 'typography'],
     layers: [
       { id: 'motion', kind: 'video', provider: 'gemini-app', blend: 'normal', timing: 'loop',
@@ -72,9 +73,28 @@ export const isHero = (l) => l?.kind === 'code' || (l?.kind === 'shader' && HERO
 export const KINDS = ['plate', 'cutout', 'video', 'still', 'shader', 'code'];
 const BLENDS = ['normal', 'screen', 'multiply', 'overlay', 'lighter', 'soft-light', 'color-dodge', 'lighten', 'darken'];
 // A code layer may only draw: no clocks, randomness, network or page access (the page also hides them).
-const BANNED = /\b(Math\.random|Date|performance|setTimeout|setInterval|requestAnimationFrame|fetch|XMLHttpRequest|WebSocket|import|eval|Function|document|window|globalThis|self|navigator|location|while\s*\(\s*(true|1)\s*\))\b/;
+const BANNED = /\b(constructor|__proto__|ownerDocument|RTCPeerConnection|Math\.random|Date|performance|setTimeout|setInterval|requestAnimationFrame|fetch|XMLHttpRequest|WebSocket|import|eval|Function|document|window|globalThis|self|navigator|location|while\s*\(\s*(true|1)\s*\))\b/;
 
 const num = (v, lo, hi, d) => (Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Number(v))) : d);
+
+/** True for the built-in template plan (older ones only say so in their idea). */
+export const isFallback = (plan) => !!plan && (plan.fallback === true || String(plan.idea || '').startsWith('Fallback:'));
+
+// The renderer loops over these: an absurd number keeps a machine busy for hours and then fails.
+const PARAM_MAX = { count: 600, strikes: 12, bars: 200, sparks: 200, sparkles: 60, rows: 40, cols: 40, bands: 12,
+  waves: 40, steps: 64, cycles: 16, arms: 16, tiles: 40 };
+const COUNT_MAX = { neonTrails: 24, lasers: 24, waves: 40, dancers: 40, smoke: 60, fog: 40, ink: 40, fireworks: 30 };
+const LIST_MAX = { words: 24, colors: 16, origins: 8 };
+
+function clampParams(effect, params) {
+  const out = { ...params };
+  for (const [k, max] of Object.entries(PARAM_MAX)) {
+    if (out[k] === undefined || !Number.isFinite(Number(out[k]))) continue;
+    out[k] = num(out[k], 0, k === 'count' ? COUNT_MAX[effect] ?? max : max, 0);
+  }
+  for (const [k, max] of Object.entries(LIST_MAX)) if (Array.isArray(out[k])) out[k] = out[k].slice(0, max);
+  return out;
+}
 
 /** A mask in cover fractions, clamped; null when there is none. */
 export function normalizeMask(m, where) {
@@ -125,6 +145,7 @@ export function normalizePlan(plan, albumId) {
     if (l.blend && !BLENDS.includes(l.blend)) out.blend = 'normal';
     if (l.opacity !== undefined) out.opacity = num(l.opacity, 0, 1, 1);
     if (l.params !== undefined && (typeof l.params !== 'object' || Array.isArray(l.params))) out.params = {};
+    else if (l.params && l.kind !== 'code') out.params = clampParams(out.effect, l.params);
     const mask = normalizeMask(l.mask, where);
     if (mask) out.mask = mask; else delete out.mask;
     return out;

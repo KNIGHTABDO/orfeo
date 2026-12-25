@@ -21,6 +21,16 @@ export function artistCandidates(artist) {
   return out;
 }
 
+const artistNames = (s) => String(s || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+  .split(/[;,&\/]|\s(?:feat\.?|ft\.?|featuring|with|and|x)\s/)
+  .map((a) => a.replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/^the /, '')).filter(Boolean);
+
+/** The mirror matches loosely, on the album name alone at times: its answer must name one of the album's artists. */
+export function sameArtist(asked, answered) {
+  const theirs = artistNames(answered);
+  return !theirs.length || artistNames(asked).some((a) => theirs.includes(a));
+}
+
 /** 'hit' | 'miss' | 'error' (network/5xx: try again later, don't decide). */
 export async function m8tecLookup(artist, album) {
   const name = cleanAlbumName(album);
@@ -32,7 +42,7 @@ export async function m8tecLookup(artist, album) {
       if (res.status >= 500) { sawError = true; continue; }
       if (!res.ok) continue;
       const body = await res.json().catch(() => ({}));
-      if (body.url || body.url_tall) return 'hit';
+      if ((body.url || body.url_tall) && sameArtist(artist, body.artist)) return 'hit';
     } catch { sawError = true; }
   }
   return sawError ? 'error' : 'miss';

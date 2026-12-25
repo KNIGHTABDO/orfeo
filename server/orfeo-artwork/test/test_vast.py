@@ -19,6 +19,7 @@ class Fake(http.server.ThreadingHTTPServer):
         super().__init__(('127.0.0.1', 0), Handler)
         self.status, self.logs, self.rent_error, self.delete_failures = status, logs, rent_error, delete_failures
         self.lists_fail, self.machines, self.rented, self.bodies = lists_fail, {}, 0, []
+        self.beats = 0
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
     url = property(lambda s: f'http://127.0.0.1:{s.server_address[1]}')
@@ -33,6 +34,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def handle_any(self):
         s, body = self.server, self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        if '/render/beat/' in self.path:
+            s.beats += 1
+            return self.reply({'ok': True})
         if self.path == '/logs':
             return self.reply(s.logs)
         if self.path.endswith('/bundles/'):
@@ -61,7 +65,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 
 def start(fake, *args):
-    env = {**os.environ, 'VAST_URL': fake.url, 'VAST_API_KEY': 'k', 'no_proxy': '127.0.0.1', 'NO_PROXY': '127.0.0.1'}
+    env = {**os.environ, 'VAST_URL': fake.url, 'VAST_API_KEY': 'k', 'no_proxy': '127.0.0.1', 'NO_PROXY': '127.0.0.1',
+           'ORFEO_FACTORY': fake.url + '/artwork/v1'}      # never the real server
     return subprocess.Popen([sys.executable, str(RENT), 'run', '--poll', '0.1', *args], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 
@@ -80,6 +85,7 @@ class RentTests(unittest.TestCase):
         env = f.bodies[0]['env']
         self.assertEqual(env['ORFEO_MAX_SECONDS'], '7200')
         self.assertNotIn('ORFEO_RENDER_TOKEN', env)
+        self.assertEqual((len(env['ORFEO_BEAT']), f.beats > 0), (32, True))
         self.assertLess(len(f.bodies[0]['onstart']), 4048)
 
     def test_dead_machines_are_destroyed_and_replaced(self):

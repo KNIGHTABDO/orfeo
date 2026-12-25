@@ -21,6 +21,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -39,8 +40,12 @@ BATCH_FRAMES = max(1, int(os.environ.get('ORFEO_BATCH_FRAMES', '4')))
 IDLE_EXIT = float(os.environ.get('ORFEO_IDLE_EXIT_MIN', '3')) * 60
 MAX_WAIT = float(os.environ.get('ORFEO_MAX_WAIT_MIN', '30')) * 60
 WORK = os.environ.get('ORFEO_WORK', '/content/orfeo-render')
+BEAT = os.environ.get('ORFEO_BEAT', '')      # set by vast/rent.py: the machine is paid for only while it beats
+BEAT_GONE = float(os.environ.get('ORFEO_BEAT_GONE_MIN', '4')) * 60
+BEAT_GRACE = 10 * 60                         # for the covers already being rendered and uploaded
 NAME = f'gpu-{socket.gethostname()}-{os.getpid()}'
 
+ORPHANED = threading.Event()
 _scene_cache = {'etag': None, 'body': None}
 _stats = {'done': 0, 'failed': 0, 'started_at': time.time()}
 
@@ -188,6 +193,24 @@ def put_file(task_id, name, path):
     return api_retry('PUT', f'/render/tasks/{task_id}/out/{name}{q()}', data=data, raw=True, timeout=300)
 
 
+def watch_owner(orphaned, poll=30):
+    """Sets `orphaned` when the renting script has been quiet too long, and ends a worker that stays busy."""
+    last = time.time()
+    while time.time() - last <= BEAT_GONE:
+        time.sleep(poll)
+        try:
+            age = api('GET', f'/render/beat/{BEAT}', timeout=15).get('age')
+            if age is not None:
+                last = max(last, time.time() - age)
+        except Exception as e:
+            log('cannot check the heartbeat:', str(e)[:120])
+    log('the script that rented this machine is gone: no new covers, stopping when the running ones are in')
+    orphaned.set()
+    time.sleep(BEAT_GRACE)
+    log('still busy: stopping now')
+    os._exit(3)
+
+
 def pair():
     global TOKEN
     p = api_retry('POST', f'/render/pair{q()}', b'')
@@ -195,6 +218,8 @@ def pair():
     until = time.time() + p.get('expiresIn', 900)
     while time.time() < until:
         time.sleep(5)
+        if ORPHANED.is_set():
+            sys.exit('nobody is waiting for this machine')
         r = api_retry('GET', f'/render/pair/{p["id"]}')
         if r.get('state') == 'approved':
             TOKEN = r['token']
@@ -215,6 +240,10 @@ async def launch_browser(pw, channel, gpu_idx):
         '--disable-dev-shm-usage',
         '--disable-background-timer-throttling',
         '--disable-renderer-backgrounding',
+        # The scene page is made of local files: the browser that draws it gets no way out.
+        '--proxy-server=127.0.0.1:9',
+        '--proxy-bypass-list=<-loopback>',
+        '--force-webrtc-ip-handling-policy=disable_non_proxied_udp',
     ]
     env = dict(os.environ)
     if gpu_idx is not None:
@@ -564,6 +593,8 @@ async def main():
     if not FACTORY:
         sys.exit('set ORFEO_FACTORY')
     os.makedirs(WORK, exist_ok=True)
+    if BEAT:
+        threading.Thread(target=watch_owner, args=(ORPHANED,), daemon=True).start()
     if not TOKEN:
         pair()
 
@@ -586,7 +617,9 @@ async def main():
             while True:
                 running = {t for t in running if not t.done()}
                 got = None
-                if free:
+                if ORPHANED.is_set() and not running:
+                    break
+                if free and not ORPHANED.is_set():
                     try:
                         got = await asyncio.to_thread(api_retry, 'GET', f'/render/next{q()}')
                     except Exception as e:

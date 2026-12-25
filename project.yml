@@ -158,7 +158,6 @@ targets:
     platform: iOS
     sources:
       - path: OrfeoWidgets
-      - path: KickLiveWidget
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.knightabdo.knightmusic.widgets

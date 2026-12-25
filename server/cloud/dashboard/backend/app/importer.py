@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -35,6 +36,17 @@ def _ensure_worker():
             return
         _worker_running = True
         threading.Thread(target=_run_queue, name="import-worker", daemon=True).start()
+
+
+def resume_after_restart() -> None:
+    """A job that was running when the container stopped starts again, and queued ones carry on."""
+    conn = get_db()
+    with conn:
+        conn.execute(
+            "UPDATE import_jobs SET status = 'pending', progress_note = 'Queued', updated_at = ? WHERE status = 'running'",
+            (now_ts(),),
+        )
+    _ensure_worker()
 
 
 def _run_queue():
@@ -219,17 +231,30 @@ def delete_job(job_id: int):
     return {"ok": True}
 
 
+def _move_into_library(tmp: Path, dest: Path) -> None:
+    """The data folder and the music folder are separate mounts, so a plain rename between them fails."""
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(f".{dest.name}.part")
+    try:
+        shutil.copyfile(tmp, part)
+        os.chmod(part, 0o644)
+        os.replace(part, dest)
+    finally:
+        part.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+
+
 @router.post("/upload")
 async def upload_audio(files: list[UploadFile] = File(...)):
     saved_items: list[dict] = []
+    skipped: list[str] = []
     for up in files:
         filename = Path(up.filename or "track.mp3").name
         ext = Path(filename).suffix.lower()
         if ext not in ALLOWED_AUDIO_EXTS:
             continue
         tmp = config.DASHBOARD_DATA / f"upload_{int(time.time() * 1000)}_{media_enrich.sanitize_segment(filename)}"
-        content = await up.read()
-        tmp.write_bytes(content)
+        tmp.write_bytes(await up.read())
 
         artist = "Uploads"
         album = "Singles"
@@ -250,9 +275,11 @@ async def upload_audio(files: list[UploadFile] = File(...)):
             / media_enrich.sanitize_segment(album)
             / f"{media_enrich.sanitize_segment(title)}{ext}"
         )
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(tmp, dest)
-        os.chmod(dest, 0o644)
+        if dest.exists():
+            tmp.unlink()
+            skipped.append(filename)
+            continue
+        _move_into_library(tmp, dest)
         rel = str(dest.relative_to(config.MUSIC_DIR)).replace("\\", "/")
         ts = now_ts()
         conn = get_db()
@@ -266,13 +293,15 @@ async def upload_audio(files: list[UploadFile] = File(...)):
             )
         saved_items.append({"filename": filename, "path": rel})
 
+    if skipped and not saved_items:
+        raise HTTPException(status_code=409, detail="Already in the library, nothing replaced: " + ", ".join(skipped))
     if not saved_items:
         raise HTTPException(status_code=400, detail="No supported audio files uploaded")
     try:
         navidrome_client.subsonic_call_sync("startScan", timeout=10.0)
     except Exception:
         pass
-    return {"ok": True, "uploaded": saved_items}
+    return {"ok": True, "uploaded": saved_items, "skipped": skipped}
 
 
 def _subdomain_flag(domain: str) -> str:

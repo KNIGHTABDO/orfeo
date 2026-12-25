@@ -92,6 +92,8 @@ export function encoder(file, fps, { codec, w, h, baseline = false } = {}) {
       String(fps),
       '-i',
       '-',
+      // Players take untagged 1080p for BT.709; the raw path converts with BT.601 (pixels.rs), so say so.
+      ...(codec ? ['-colorspace', 'smpte170m', '-color_range', 'tv'] : []),
       ...(!codec && !baseline
         ? ['-vf', 'scale=in_range=full:out_range=limited,format=yuv420p', '-color_range', 'tv']
         : []),

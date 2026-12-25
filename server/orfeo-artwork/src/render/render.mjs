@@ -15,6 +15,9 @@ const log = logger('render');
 const SCENE = pathToFileURL(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../render/scene.html')).href;
 export const SIZES = { square: [1080, 1080], tall: [1080, 1440] };
 const BATCH_FRAMES = 4;
+// The scene page is made of local files: the browser that draws it gets no way out.
+const NO_NETWORK = ['--proxy-server=127.0.0.1:9', '--proxy-bypass-list=<-loopback>',
+  '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'];
 
 function killGroup(p, sig) { try { process.kill(-p.pid, sig); } catch {} }
 
@@ -24,7 +27,8 @@ async function startBrave(signal) {
   const [cmd, ...pre] = NICE;
   const proc = spawn(cmd, [...pre, config.brave, '--headless=new', `--remote-debugging-port=${config.rendererPort}`,
     `--user-data-dir=${profile}`, '--no-first-run', '--mute-audio', '--hide-scrollbars', '--allow-file-access-from-files',
-    '--autoplay-policy=no-user-gesture-required', '--disable-background-networking', '--disable-extensions', 'about:blank'],
+    '--autoplay-policy=no-user-gesture-required', '--disable-background-networking', '--disable-extensions',
+    ...NO_NETWORK, 'about:blank'],
     { stdio: 'ignore', detached: true });
   for (let i = 0; i < 40; i++) {
     if (signal?.aborted) break;

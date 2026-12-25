@@ -42,8 +42,9 @@ old fields working (add, don't rename).
 **AlbumArtwork**
 ```json
 {"albumId": "3fa2…", "state": "none | queued | working | published | failed | apple",
- "job": {Job} , "files": {"square": "…", "tall": "…", "poster": "…"}, "variants": [{Job}, …]}
+ "job": {Job} , "files": {"square": "…", "tall": "…", "poster": "…"}, "variants": [{Job}, …], "publishedJobId": "job_12"}
 ```
+`job` is the newest variant; `publishedJobId` is the one in use.
 `apple` = the album already has real Apple motion art (m8tec) or an animated `cover.webp`; the factory skips it.
 
 **ScenePlan** (Phase 4 fills it in; only `idea` and `layers` are required)
@@ -65,6 +66,7 @@ old fields working (add, don't rename).
 | `GET /jobs?state=<state>&limit=50` | | `{"jobs": [Job]}` newest first |
 | `GET /jobs/<jobId>` | | Job |
 | `POST /albums/<albumId>/redo` | `{"note": "make it rainy"}` | `{"job": Job}` (a new variant, high priority) |
+| `POST /jobs/replan-fallbacks` | (owner only: `artworkctl replan-fallbacks`) | `{"queued": 47, "albums": [...]}` (new variants for covers made from the built-in template) |
 | `POST /albums/<albumId>/use` | `{"jobId": "…"}` | AlbumArtwork (that variant becomes the published one) |
 
 ## Who calls what

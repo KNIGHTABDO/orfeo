@@ -100,6 +100,8 @@ function P(ctx, x, y) { const r = coverRect(ctx.canvas.width, ctx.canvas.height,
 // Seeded random, so particles sit in the same place on every render.
 function rng(seed) { let x = seed >>> 0 || 1; return () => ((x = (x * 1664525 + 1013904223) >>> 0) / 4294967296); }
 const TAU = Math.PI * 2;
+/** A line width in pixels at 1080; below 1 it is a fraction of the frame width, never under 2 px at 1080. */
+const lineW = (v, W, U) => (v > 0 && v < 1 ? Math.max(v * W, 2 * U) : v * U);
 const cyc = (l) => Math.max(1, Math.round(l.params?.cycles || 1));        // whole cycles per loop keep it seamless
 const phase = (t, l) => TAU * cyc(l) * t / S.loop;
 function hexA(c, a) {
@@ -403,7 +405,7 @@ const EFFECTS = {
       const [ox, oy] = P(ctx, ox0, oy0), aim = Math.atan2(H / 2 - oy, W / 2 - ox);
       for (let i = 0; i < (q.count || 5); i++) {
         const k = Math.max(1, Math.round(cyc(l) * (1 + Math.floor(r() * 2)))), ph = r() * TAU, col = cols[(o + i) % cols.length];
-        const a = aim + (q.sweep ?? 0.9) * Math.sin(TAU * k * t / S.loop + ph) + (i - (q.count || 5) / 2) * 0.12, w = (q.width ?? 3) * U;
+        const a = aim + (q.sweep ?? 0.9) * Math.sin(TAU * k * t / S.loop + ph) + (i - (q.count || 5) / 2) * 0.12, w = lineW(q.width ?? 3, W, U);
         const g = ctx.createLinearGradient(ox, oy, ox + L * Math.cos(a), oy + L * Math.sin(a));
         g.addColorStop(0, hexA(col, (q.strength ?? 0.8) * (0.5 + 0.5 * beat))); g.addColorStop(1, 'transparent');
         ctx.strokeStyle = g; ctx.lineWidth = w; ctx.shadowColor = col; ctx.shadowBlur = 16 * U;
@@ -590,7 +592,7 @@ const EFFECTS = {
       ctx.beginPath(); ctx.moveTo(0, y);
       for (let x = 0; x <= W; x += W / 60) ctx.lineTo(x, y + amp * Math.sin(TAU * k * x / W + ph) + amp * 0.4 * Math.sin(TAU * (k + 2) * x / W - ph * 2));
       if (fill) { ctx.lineTo(W, H); ctx.lineTo(0, H); ctx.closePath(); ctx.fillStyle = hexA(cols[i % cols.length], q.alpha ?? 0.55); ctx.fill(); }
-      else { ctx.strokeStyle = hexA(cols[i % cols.length], q.alpha ?? 0.9); ctx.lineWidth = (q.width ?? 4) * W / 1080; ctx.shadowColor = cols[i % cols.length]; ctx.shadowBlur = 16; ctx.stroke(); }
+      else { ctx.strokeStyle = hexA(cols[i % cols.length], q.alpha ?? 0.9); ctx.lineWidth = lineW(q.width ?? 4, W, W / 1080); ctx.shadowColor = cols[i % cols.length]; ctx.shadowBlur = 16; ctx.stroke(); }
     }
   },
   fireworks(ctx, t, l) {      // bursts that bloom and fall in sparks, at set moments of the loop
@@ -641,7 +643,8 @@ const EFFECTS = {
 };
 
 const HIDDEN = ['window', 'self', 'globalThis', 'document', 'fetch', 'XMLHttpRequest', 'WebSocket', 'Image', 'Date',
-  'performance', 'setTimeout', 'setInterval', 'requestAnimationFrame', 'Function', 'importScripts', 'navigator', 'location'];
+  'performance', 'setTimeout', 'setInterval', 'requestAnimationFrame', 'Function', 'importScripts', 'navigator', 'location',
+  'top', 'parent', 'frames', 'open', 'history', 'RTCPeerConnection'];
 const LIGHTS = new Set(['glow', 'rays', 'bokeh', 'caustics', 'spotlight', 'flicker', 'lightSweep']);
 
 function zoomAt(t) {
@@ -762,8 +765,10 @@ window.__load = async (scene) => {
     else if (l.effect === 'custom') {
       // The extra parameters shadow the page globals, so a code layer can only draw.
       try {
-        const f = new Function('ctx', 't', 'W', 'H', 'loop', 'P', 'rng', 'h', ...HIDDEN, '"use strict";\n' + String(l.code || ''));
-        custom.set(l.id, (...a) => f(...a));
+        // Two scopes, so that code may still declare a `top` or a `history` of its own.
+        const make = new Function(...HIDDEN,
+          'return function (ctx, t, W, H, loop, P, rng, h) { "use strict";\n' + String(l.code || '') + '\n};');
+        custom.set(l.id, make());
       }
       catch (e) { errors.push(`${l.id}: ${e.message}`); }
     }

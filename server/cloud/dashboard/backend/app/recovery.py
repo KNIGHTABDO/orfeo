@@ -377,7 +377,7 @@ def retry_one(song_id: str, body: OverrideBody | None = None):
 
 @router.post("/sync-navidrome")
 def sync_navidrome():
-    """Trigger Navidrome scan, recreate all playlists from library-clean.sqlite, and restore play counts & ratings."""
+    """Trigger Navidrome scan, restore missing playlist songs from library-clean.sqlite, and plays & ratings."""
     clean_db = config.RECOVERY_DIR / "library-clean.sqlite"
     if not clean_db.exists():
         raise HTTPException(status_code=404, detail="library-clean.sqlite not found in recovery folder")
@@ -426,7 +426,7 @@ def sync_navidrome():
             if nid:
                 id_map[str(s["id"])] = nid
 
-        # 4. Recreate playlists cleanly via Subsonic API (skip already-matching names unless empty)
+        # 4. Add to the playlists by name. A playlist is never deleted: it may hold songs added since.
         existing_pls = {
             p["name"]: p["id"]
             for p in navidrome_client.subsonic_call_sync("getPlaylists", timeout=15.0)
@@ -442,19 +442,35 @@ def sync_navidrome():
 
         playlists_created = 0
         playlists_updated = 0
+        playlists_failed: list[str] = []
         for pl in old_pls:
             name = pl["name"]
             song_ids = pl_entries.get(str(pl["id"]), [])
             if not song_ids:
                 continue
-            if name in existing_pls:
-                navidrome_client.subsonic_call_sync("deletePlaylist", {"id": existing_pls[name]}, timeout=15.0)
+            existing = existing_pls.get(name)
+            if existing:
+                found = navidrome_client.subsonic_call_sync("getPlaylist", {"id": existing}, timeout=15.0)
+                if found.get("status") != "ok":
+                    playlists_failed.append(name)
+                    continue
+                present = {e.get("id") for e in found.get("playlist", {}).get("entry", [])}
+                new = [sid for sid in dict.fromkeys(song_ids) if sid not in present]
+                if not new:
+                    continue
+                endpoint, extra = "updatePlaylist", [("playlistId", existing)] + [("songIdToAdd", sid) for sid in new]
+            else:
+                # POST form: large playlists do not fit in a URL.
+                endpoint, extra = "createPlaylist", [("name", name)] + [("songId", sid) for sid in song_ids]
+            res = navidrome_client.subsonic_post_form_sync(endpoint, extra, timeout=30.0)
+            if res.get("status") != "ok":
+                playlists_failed.append(name)
+            elif existing:
                 playlists_updated += 1
             else:
                 playlists_created += 1
-            # Create with first batch or POST form for large playlists
-            extra = [("name", name)] + [("songId", sid) for sid in song_ids]
-            navidrome_client.subsonic_post_form_sync("createPlaylist", extra, timeout=30.0)
+                if res.get("playlist", {}).get("id"):
+                    existing_pls[name] = res["playlist"]["id"]
 
         # 5. Restore lifetime play counts, last-played dates, and ratings via Subsonic/annotation table
         user_row = nd_conn.execute("SELECT id FROM user WHERE user_name = ? LIMIT 1", (config.NAVIDROME_ADMIN_USER,)).fetchone()
@@ -511,6 +527,7 @@ def sync_navidrome():
             "total_old_songs": len(old_songs),
             "playlists_created": playlists_created,
             "playlists_updated": playlists_updated,
+            "playlists_failed": playlists_failed,
             "plays_restored": plays_restored,
             "ratings_restored": ratings_restored,
         }

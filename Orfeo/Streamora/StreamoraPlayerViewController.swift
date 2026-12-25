@@ -234,6 +234,8 @@ final class StreamoraPlayerViewController: UIViewController, UIGestureRecognizer
         if everPlayed { autoSub() }
         updateSkip()
         // spinner only when we mean to play and the picture hasn't moved for a second
+        // The screen stays awake only while the movie runs: a paused one (also hidden behind Orfeo) lets it lock.
+        UIApplication.shared.isIdleTimerDisabled = ![.paused, .ended, .stopped, .error].contains(player.state)
         let stuck = player.state != .paused && sameTicks >= 2
         if stuck || !everPlayed { spinner.startAnimating() } else { spinner.stopAnimating() }
 

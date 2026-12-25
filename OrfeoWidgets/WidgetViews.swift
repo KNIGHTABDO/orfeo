@@ -30,6 +30,23 @@ extension Color {
     static let kmRed = Color(red: 250 / 255, green: 45 / 255, blue: 72 / 255)
 }
 
+// MARK: - Run-out
+
+extension WidgetSnapshot {
+    /// When the playing song ends, and what to show then if the app has sent nothing new (it was closed): stopped,
+    /// not "playing" for ever. nil when nothing is playing.
+    func runOut() -> (date: Date, snapshot: WidgetSnapshot)? {
+        guard var song = nowPlaying, song.isPlaying, song.duration > 0, song.loops != true else { return nil }
+        let end = song.timestamp.addingTimeInterval(max(song.duration - song.elapsed, 1))
+        song.isPlaying = false
+        song.elapsed = song.duration
+        song.timestamp = end
+        var stopped = self
+        stopped.nowPlaying = song
+        return (end, stopped)
+    }
+}
+
 // MARK: - Format duration
 
 func formatDuration(_ duration: TimeInterval) -> String {

@@ -6,15 +6,18 @@
   rent.py stop                       destroys every machine this tool rented
 
 Queue the render tasks first: the clock runs from the moment the machine is rented. The machine is destroyed when the
-worker is done, when this script stops for any reason, and by its own timer (onstart.sh) if this script dies.
+worker is done and when this script stops. If this script is killed, the machine sees its heartbeat stop (worker.py)
+and destroys itself a few minutes later; its own timer (onstart.sh) is the last resort.
 The key comes from VAST_API_KEY (or a proxy that adds it).
 """
 import argparse
 import json
 import os
 import re
+import secrets
 import signal
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -52,6 +55,52 @@ def call(method, path, body=None, tries=4):
             if i == tries - 1:
                 raise RuntimeError(f'vast.ai {method} {path}: {e}') from None
         time.sleep(3 * (i + 1))
+
+
+def beat(bid):
+    try:
+        req = urllib.request.Request(f'{FACTORY}/render/beat/{bid}', method='POST', data=b'')
+        urllib.request.urlopen(req, timeout=15).close()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def start_heartbeat():
+    """Beats on the factory while this process lives. Returns the id the machine watches, or '' without a factory."""
+    bid = secrets.token_hex(16)
+    if not beat(bid):
+        log('WARNING: the factory takes no heartbeat (is it up to date?). If this script is killed, only the time '
+            'limit stops the machine.')
+        return ''
+
+    def loop():
+        while True:
+            time.sleep(30)
+            beat(bid)
+
+    threading.Thread(target=loop, daemon=True).start()
+    return bid
+
+
+def on_console_close():
+    """Windows only: closing the window raises no signal, so destroy from the console handler. It has ~5 s."""
+    if os.name != 'nt':
+        return None
+    import ctypes
+
+    def handler(event):
+        if event in (2, 5, 6):      # window closed, log off, shut down
+            try:
+                for m in mine():
+                    call('DELETE', f'/v0/instances/{m["id"]}/', {}, tries=1)
+            except RuntimeError as e:
+                log(e)
+        return 0                    # Ctrl+C and Ctrl+Break stay with Python
+
+    registered = ctypes.WINFUNCTYPE(ctypes.c_int, ctypes.c_uint)(handler)
+    ctypes.windll.kernel32.SetConsoleCtrlHandler(registered, 1)
+    return registered               # must stay referenced
 
 
 def offers(max_price, min_cores=24):
@@ -109,13 +158,15 @@ def tail(iid):
     return []
 
 
-def rent(offer, seconds):
+def rent(offer, seconds, heartbeat=''):
     body = {'client_id': 'me', 'image': IMAGE, 'disk': DISK_GB, 'label': LABEL, 'runtype': 'ssh_direct',
             'target_state': 'running', 'cancel_unavail': True,
             'onstart': (Path(__file__).parent / 'onstart.sh').read_text(encoding='utf-8'),
             'env': {'ORFEO_FACTORY': FACTORY, 'ORFEO_MAX_SECONDS': str(int(seconds)), 'ORFEO_WORK': '/root/render',
                     'ORFEO_PARALLEL': str(max(3, min(10, int(offer['cpu_cores_effective'] // 6)))),
                     'ORFEO_IDLE_EXIT_MIN': '1', 'ORFEO_MAX_WAIT_MIN': '4', 'NVIDIA_DRIVER_CAPABILITIES': 'all'}}
+    if heartbeat:
+        body['env']['ORFEO_BEAT'] = heartbeat
     r = call('PUT', f'/v0/asks/{offer["id"]}/', body, tries=1)   # never repeated: a second try could rent twice
     if not r.get('success'):
         raise RuntimeError(f'not rented: {r}')
@@ -128,7 +179,11 @@ def run(a):
     found = offers(a.max_price, a.min_cores)
     if not found:
         sys.exit(f'no suitable machine with {a.min_cores}+ cores under ${a.max_price}/h right now')
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit('stopped'))
+    for name in ('SIGTERM', 'SIGBREAK', 'SIGHUP'):      # which exist depends on the system
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), lambda *_: sys.exit('stopped'))
+    closing = on_console_close()    # noqa: F841 (kept alive until the run ends)
+    heartbeat = start_heartbeat()
     ok = False
     for o in found[:a.tries]:
         price = o['dph_total']
@@ -136,7 +191,7 @@ def run(a):
         log(f'renting {o["gpu_name"]}, {o["cpu_cores_effective"]:.0f} cores, ${price:.3f}/h, off after {seconds / 60:.0f} min at most')
         iid = None
         try:
-            iid = rent(o, seconds)
+            iid = rent(o, seconds, heartbeat)
             ok = watch(iid, seconds, a.poll)
         except RuntimeError as e:
             log(e)

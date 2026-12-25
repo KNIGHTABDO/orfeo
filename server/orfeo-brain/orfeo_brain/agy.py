@@ -13,6 +13,7 @@ AGY = os.environ.get("ORFEO_AGY_BIN", os.path.expanduser("~/.local/bin/agy"))
 MODEL = os.environ.get("ORFEO_AGY_MODEL", "gemini-helium-medium")
 IDLE_LIMIT = int(os.environ.get("ORFEO_AGY_IDLE_SECONDS", "300"))
 HARD_LIMIT = int(os.environ.get("ORFEO_AGY_HARD_SECONDS", "1200"))
+TIMED_OUT = "Knight took too long and was stopped."
 
 
 class Turn:
@@ -88,11 +89,14 @@ class Turn:
             try:
                 line = lines.get(timeout=0.5)
             except queue.Empty:
-                t = time.monotonic()
-                if self.cancelled or t - last > IDLE_LIMIT or t - started > HARD_LIMIT:
-                    self._kill()
-                    err = "cancelled" if self.cancelled else "Knight took too long and was stopped."
-                    return self._done(False, err, started=started)
+                line = ""
+            t = time.monotonic()
+            # Checked on every pass: a process that keeps talking must not outlive the hard limit.
+            if self.cancelled or t - started > HARD_LIMIT or (line == "" and t - last > IDLE_LIMIT):
+                self._kill()
+                err = "cancelled" if self.cancelled else TIMED_OUT
+                return dict(self._done(False, err, started=started), timed_out=not self.cancelled)
+            if line == "":
                 continue
             if line is None:
                 break
@@ -162,7 +166,8 @@ class Turn:
         self.emit({"event": "message.delta", "delta": t})
 
 
-_EXIT = re.compile(r"\s*Command exited with code (-?\d+)\b")
+# agy puts "Duration: 3m3s" before the exit line of slower commands.
+_EXIT = re.compile(r"\s*(?:Duration:[^\n]*\n\s*)?Command exited with code (-?\d+)\b")
 
 
 def step_status(output):
@@ -177,11 +182,12 @@ def tool_view(name, params):
     if cmd:
         first = cmd.strip().split()
         if len(first) >= 2 and first[0].endswith("orfeo-tool"):
-            return first[1], {"command": cmd}, cmd
+            return first[1].strip(";&|"), {"command": cmd}, cmd
         return "terminal", {"command": cmd}, cmd
     args = {k: v for k, v in params.items() if isinstance(v, (str, int, float, bool))}
     preview = next((str(v) for v in args.values() if isinstance(v, str)), "")
-    return name, args, preview[:200]
+    # The app labels web searches by Hermes's name for them.
+    return {"search_web": "web_search"}.get(name, name), args, preview[:200]
 
 
 _BLOCKED = re.compile(r"RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|(?:usage|session|weekly|\bhour) limit|hit your (?:\w+ )?limit|authentication|"

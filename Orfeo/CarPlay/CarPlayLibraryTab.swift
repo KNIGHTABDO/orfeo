@@ -60,7 +60,7 @@ final class CarPlayLibraryTab {
         }
         items.append(albumsItem)
 
-        // 3. Songs (favorites)
+        // 3. Songs
         let songsItem = CPListItem(text: "Songs", detailText: nil, image: UIImage(systemName: "music.note"), accessoryImage: nil, accessoryType: .disclosureIndicator)
         songsItem.userInfo = "lib-songs"
         songsItem.handler = { [weak self] _, completion in
@@ -279,14 +279,14 @@ final class CarPlayLibraryTab {
     private func pushSongs() {
         guard let coordinator, coordinator.canPush else { return }
         Task { @MainActor in
-            let favoriteSongs = await coordinator.library.favoriteSongs().load()
-            let songs = coordinator.playableFilter.filterSongs(favoriteSongs)
+            let allSongs = await coordinator.library.songs(sort: .title).load()
+            let songs = coordinator.playableFilter.filterSongs(allSongs)
             let template = CPListTemplate(title: "Songs", sections: [])
 
             if songs.isEmpty {
                 let isOffline = coordinator.appModel.isOffline
-                template.emptyViewTitleVariants = [isOffline ? "Not available offline" : "No Favorite Songs"]
-                template.emptyViewSubtitleVariants = [isOffline ? "No favorite songs are downloaded." : "Favorite songs on your iPhone to see them here."]
+                template.emptyViewTitleVariants = [isOffline ? "Not available offline" : "No Songs"]
+                template.emptyViewSubtitleVariants = [isOffline ? "No songs are downloaded." : "Your library is empty."]
                 coordinator.push(template)
                 return
             }

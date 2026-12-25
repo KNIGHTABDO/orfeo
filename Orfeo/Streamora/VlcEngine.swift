@@ -279,6 +279,8 @@ final class VlcEngine: NSObject {
             if t > 0 { everPlayed = true }
         } else { sameTicks += 1 }
         let paused = player.state == .paused
+        // The screen stays awake only while the movie runs: a paused one (also hidden behind Orfeo) lets it lock.
+        UIApplication.shared.isIdleTimerDisabled = ![.paused, .ended, .stopped, .error].contains(player.state)
         // "buffering" = we mean to play and the picture hasn't moved for ¾ s (or hasn't started yet)
         let buffering = !paused && (!everPlayed || sameTicks >= 3)
         let size = player.videoSize

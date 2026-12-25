@@ -45,11 +45,12 @@ export function BackupsView({ onSignOut }: { onSignOut?: () => void }) {
 
   const load = async () => {
     const [b, o, off] = await Promise.all([
-      api<{ items: BackupRun[] }>('/api/backups'),
+      api<{ items: BackupRun[]; last_error: string | null }>('/api/backups'),
       api<OverviewMeta>('/api/overview'),
       api<OffsiteMeta>('/api/backups/offsite'),
     ]);
     setItems(b.items || []);
+    if (b.last_error) setNotice({ kind: 'err', text: `Last backup failed. ${b.last_error}` });
     setMeta(o);
     setOffsite(off);
     setGhRepo(off.github_repo || 'KNIGHTABDO/orfeo-vault');
@@ -73,6 +74,7 @@ export function BackupsView({ onSignOut }: { onSignOut?: () => void }) {
       await load();
     } catch (e) {
       setNotice({ kind: 'err', text: (e as Error).message });
+      await load().catch(() => {});
     } finally {
       setBusy(false);
     }

@@ -56,7 +56,7 @@ the cover; colours default to neon. Use `blend: "screen"` for the light ones.
 | backlight | a big light behind the subject: pulse (on the beat with bpm), turning rays, shock rings racing out | x, y, color, size (0.7), strength (0.6), bpm, count (rays), spin, rays (false = off), rings (false = off), ringsPerLoop |
 | flock | creatures crossing the whole frame with beating wings: bird, bat, butterfly, firefly, fish, note | shape, count (14), colors [..], size (0.035), y, height (band, 0.5), speed, dir ("left"/"right"), flaps, glow, seed |
 | aurora | curtains of coloured light rippling across the sky | colors [..], y (0.1), height (0.45), bands (3), strength (0.5), seed |
-| lasers | club beams sweeping from origins | origins [[x,y], ...] (default two at the bottom corners), colors [..], count (5 per origin), sweep (radians), width, bpm, strength |
+| lasers | club beams sweeping from origins | origins [[x,y], ...] (default two at the bottom corners), colors [..], count (5 per origin), sweep (radians), width (3; pixels at 1080, or below 1 a fraction of the frame width), bpm, strength |
 | floorTiles | a light-up dance floor in perspective; tiles light in a travelling pattern (on the beat with bpm) | y (horizon, 0.72), cols, rows, colors [..], density (0.3), spread, vanish (x), bpm or steps, strength |
 | vortex | a galaxy of glowing points turning around a centre | x, y, radius (0.9), colors [..], count (260), arms, twist, tilt, spin, dir ("ccw"), strength |
 | warpStars | flying through space: stars stream out of a point at the viewer | x, y, colors [..], count (220), speed (2), streak, strength |
@@ -67,7 +67,7 @@ the cover; colours default to neon. Use `blend: "screen"` for the light ones.
 | shatter | morphing: the picture breaks into tiles that fly apart and snap back together | tiles (8 per side), spread, hold (fraction of the loop it stays whole), gap (colour behind), seed |
 | glitch | RGB split and torn slices that hit on the beat | bpm (120), every (beats between hits, 2), strength |
 | dancers | characters: jointed silhouette figures walking, running or dancing | style (walk, dance), count (4), colors [..], y (feet line), height (figure size), speed, stride, bpm, glow, seed |
-| waves | rolling ocean waves or sound waves sliding across the frame | colors [..], count (5), y, amp, waves (crests per width), width, gap, fill (true = solid sea), alpha |
+| waves | rolling ocean waves or sound waves sliding across the frame | colors [..], count (5), y, amp, waves (crests per width), width (4; line when not filled: pixels at 1080, or below 1 a fraction of the frame width), gap, fill (true = solid sea), alpha |
 | fireworks | bursts that bloom and fall in sparks, at set moments of the loop | count (5), colors [..], y, size, sparks (48), life, cycles, seed |
 | ink | ink or paint blooms that spread, swirl and fade | colors [..], count (6), x, y, size, strength, seed |
 | equalizer | spectrum bars or a circular visualiser bouncing on the tempo | style (bars, ring), bars (32), bpm (120), colors [..], x, y, height, radius, glow, alpha, seed |

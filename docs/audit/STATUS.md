@@ -32,7 +32,7 @@ Test leftovers removed on 2026-12-25: 4 test songs, playlist "audit-a3 mix", cov
 
 ## Phase 4: fixes and v3 (the user's decision, 2026-12-25)
 "When agent 2 is done launch 2 sonnet 5.6 subagents working on fixing all of found bugs (don't let them run a lot of tests), I prefer you review everything, fix and improve what you can, then merge everything to main after a global single test; when you got everything good release asap v3."
-- [ ] Two agents, two branches (`fix/app`, `fix/server`), no shared files. Notes in `fix-A.md` and `fix-B.md`.
+- [x] Two agents, two branches (`fix/app`, `fix/server`), no shared files. Notes in `fix-A.md` and `fix-B.md`.
 - [ ] Lead reviews every change, one global CI run, merge to main
 - [ ] Server deploy with a backup first, then release v3
 The user's decisions (2026-12-25): off-site backup goes to the private GitHub repo `orfeo-vault`; Knight stays set up as it is (A3-S1 accepted) and runs on agy (Gemini 4 Helium) with Claude Sonnet as backup, both on medium; the Kick widget is removed completely; the 47 fallback covers are planned again with Gemini and rendered on a vast.ai GPU as on Dec 23 (allowed by the user), afterwards new covers keep rendering on the server.
@@ -47,3 +47,18 @@ Found in the app (code read by the lead), to fix after `fix/app` and `fix/server
 - BG-4 (Medium): the watch for an added song uses clock time, so after 3 minutes in the background it says "Not found yet" or "Couldn't add" without looking once more (`ArrivalWatcher.resumePendingWatches`, `performWatch`, `NavidromeImportCenter.confirmArrival`).
 - BG-5 (Medium, suspected): in the background, no background task is held while the next YouTube song is being looked up, so music can stop between songs.
 Fine already: normal downloads (iOS runs them), backup upload when leaving, artwork and imports on the server.
+
+## Where the work stopped (2026-12-25, usage limit reached)
+Everything is on branch `v3` (worktree `../orfeo-v3`), pushed. Not merged to main, not deployed, not released.
+- BG-1 to BG-5 are written, app and server side. The iOS build of 0294e10 passed. Never tried on an iPhone or against the live server.
+- Playback tests of 0294e10: `youtube_loader_probe` timed out after 30 s in its "persistent" case, the other four jobs passed. After a rerun: completed success attempt 2. The commit before touched none of the loader's code and passed.
+- Review: `fix/server` fully read. `fix/app` read except the end of the screen changes (`QueueView` and the files after it in `git diff main...fix/app -- Orfeo/UI`).
+- Backup: a chat now leaves the server copy only through a recorded deletion.
+
+Left, in order:
+1. Read the rest of the screen changes; one `[shots:...]` run to look at the screens.
+2. Merge `v3` into main.
+3. Back up the server, then deploy it (steps in `fix-B.md`). Knight's server first: the new app needs `/v1/runs?ids=` and `/wait`. Try `/wait` through Caddy, a repeated `run_id` and background runs.
+4. Covers: plan the 47 again, render again the 14 thin-beam covers and jobs 3 and 67, clear the wrong Apple flag of "Legends Never Die". vast.ai limit: $1.
+5. Release: tag `v3.0` on main, never on a `[shots]` commit; notes in the commit body.
+6. Clean up the branches and worktrees `fix/app`, `fix/server`, `v3`, `probe/agent-2`.

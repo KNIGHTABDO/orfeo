@@ -63,6 +63,18 @@ test('retry_later resumes at the saved state, only when due', () => {
   q.release(c.id);
 });
 
+test('a waiting job wakes up on a user enqueue but not on a scan', () => {
+  const j = q.latest('B');
+  q.setState(j.id, 'retry_later', { detail: 'resume:layers', retry_at: Date.now() + 60_000 });
+  q.enqueue({ albumId: 'B', source: 'scan' });
+  assert.equal(q.claim(60_000), null);
+  q.enqueue({ albumId: 'B', source: 'app' });
+  const c = q.claim(60_000);
+  assert.equal(c.id, j.id);
+  assert.equal(c.state, 'layers');
+  q.release(c.id);
+});
+
 test('failed jobs wake up on a user enqueue but not on a scan', () => {
   const j = q.latest('B');
   q.setState(j.id, 'failed', { attempts: 3, error: 'x' });

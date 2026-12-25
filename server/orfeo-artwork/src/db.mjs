@@ -72,6 +72,10 @@ export class Queue {
               lease_until=NULL, progress=0, step=NULL, note=COALESCE(?, note), priority=MAX(priority, ?), source=?,
               updated_at=? WHERE id=?`).run(note, priority, source, t, old.id);
       this.q('DELETE FROM layers WHERE job_id=?').run(old.id);
+    } else if (old.state === 'retry_later' && source !== 'scan') {
+      // Someone asked for it: it tries again now, from the step it had reached.
+      this.q('UPDATE jobs SET retry_at=NULL, attempts=0, priority=MAX(priority, ?), updated_at=? WHERE id=?')
+        .run(priority, t, old.id);
     } else if (priority > old.priority) {
       this.q('UPDATE jobs SET priority=?, updated_at=? WHERE id=?').run(priority, t, old.id);
     }

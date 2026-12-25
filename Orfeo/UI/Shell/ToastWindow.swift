@@ -118,7 +118,7 @@ private final class PassthroughWindow: UIWindow {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         let hit = super.hitTest(point, with: event)
         guard hit === rootViewController?.view || hit === self else { return hit }
-        let frame = capsuleFrame
+        let frame = MainActor.assumeIsolated { capsuleFrame }
         guard frame.insetBy(dx: -6, dy: -6).contains(point) else { return nil }
         return hit
     }

@@ -261,7 +261,7 @@ actor SyncEngine {
                     for try await r in group { out.append(r) }
                     return out
                 }
-                let fetched = Set(results.map(\.0.id))
+                let fetched = Set(results.map { $0.0.id })
                 let rows = batch.filter { fetched.contains($0.id) }
                 try await database.pool.write { db in
                     _ = try writeChanged(rows, in: db, same: sameAlbum)

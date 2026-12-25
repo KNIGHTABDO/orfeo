@@ -153,7 +153,7 @@ actor AnimatedArtworkStore {
         guard let entry = index[r.albumId], entry.found, !revisiting.contains(r.albumId) else { return }
         let now = Date()
         let age = now.timeIntervalSince(entry.validatedAt ?? entry.checkedAt)
-        let work: () async -> Void
+        let work: @Sendable () async -> Void
         if entry.source == "m8tec", entry.artistChecked != true {
             guard entry.validatedAt == nil || age > 3600 else { return }
             work = { await self.verifyArtist(r) }

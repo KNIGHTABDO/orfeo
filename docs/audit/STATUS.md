@@ -15,6 +15,15 @@ anything about where secrets are, goes in `.recovery/audit-private/` on the PC (
 - [x] Branches compared. All but these are inside main's history or squash-merged (PRs 2 to 6):
       `desktop/foundation` (Linux desktop app, unfinished, kept for the user to decide);
       `render-engine` (its work is in main).
-- [ ] Main pushed, CI green
-- [ ] Old branches deleted
-- [ ] Server deployed and checked
+- [x] Main pushed (`031c65e`), iOS build and playback tests green
+- [x] 62 merged branches deleted on GitHub. Left: `main`, `desktop/foundation`. Three local branches stay because they are open in worktree folders (`orfeo-perf-opus`, `orfeo-render-engine`, `docs-refresh`).
+- [x] Server: cookies fix deployed, `orfeo-dashboard` rebuilt (old files in `~/deploy-backup-20261225-dashboard`, old image `cloud-orfeo-dashboard:pre-20261225`). Studio login page loads (not checked past the login), stored cookies load in yt-dlp, Knight added a test song in 23 s and it was removed again.
+      Not deployed on purpose: `scene.html` in main has two older fixes the server lost on Dec 23 (see report).
+
+## Phase 2: audit
+- [ ] Round 1: agents 1 to 4, each in `docs/audit/agent-N.md`. Audited commit: main at `031c65e` (app and server code).
+- [ ] Round 2: each agent tries to disprove another's Critical and High bugs (1→2, 2→3, 3→4, 4→1), then its weakest area again
+- [ ] More rounds until almost nothing new
+
+## Phase 3
+- [ ] Lead checks every Critical and High bug, removes duplicates, writes `REPORT.md`

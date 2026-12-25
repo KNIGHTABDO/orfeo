@@ -4,7 +4,8 @@
 Read in full: Orfeo/App; Orfeo/UI: Shell, DesignSystem, Background, Home, Detail, Library, Onboarding, Intro, Interaction, Player, Search, Recognition, Settings (with Customize), YouTube; Orfeo/CarPlay; OrfeoWidgets; KickLiveWidget; OrfeoBroadcast; Orfeo/Intents; Core/Recognition, Core/Discord, Core/Notifications, Core/Theme, Core/Customization; Orfeo/Streamora; Orfeo/Duet; project.yml and entitlements. UI/Knight belongs to Agent 3.
 Read in part: Core/Artwork/ArtworkLoader and Core/Support/WidgetBridge (main paths); other Core code only where a screen calls it.
 Screens looked at: the `screens` artifact of run 51122151095 (commit 2fa52e2, iPhone and iPad, dark). The only UI changes since then are a few lines in SearchView and KnightChatView.
-Not covered: UI audit run 51803356869 (small and Max iPhone, landscape, accessibility trees) had produced no artifacts when this report was written. No light-mode screenshots. No real device: heat, hitches, CarPlay, widgets, Live Activity, shake and the movie player were judged from code.
+UI audit run 51803356869 (current commit): looked at iPad mini landscape, with its rotated portrait shots and accessibility trees. Its "unlabeled button" entries for ••• menus are false alarms (the labelled button wraps them).
+Not covered: the other devices of that run (not finished or not yet looked at). No light-mode screenshots. No real device: heat, hitches, CarPlay, widgets, Live Activity, shake and the movie player were judged from code.
 
 ## Bugs
 
@@ -88,6 +89,7 @@ Not covered: UI audit run 51803356869 (small and Max iPhone, landscape, accessib
 - You would notice: you open the player on an album that has moving artwork. Until the clip draws, or if it never draws (bad file), there is no picture at all, only the background colour.
 - Cause: when a clip exists, the still cover is removed. Orfeo/UI/Player/FullPlayerView.swift:228 (iPhone drops the cover) and Orfeo/UI/Player/PlayerArtworkStage.swift:74-86 (iPad shows only the video). Orfeo/UI/DesignSystem/AnimatedArtworkView.swift:94-99 keeps the video fully transparent until it is ready; there is no failure path.
 - Evidence: screens artifact of run 51122151095 (commit 2fa52e2): `iphone-player`, `ipad-player`, `ipad-lyrics`, `ipad-land-player` show no cover; the same song's cover shows in the mini player. The app log of that run also has `lockscreen clip: no video track in ...-tall.mp4` for this album.
+- Seen again on the current commit: run 51803356869, iPad mini `player`, `queue`, `lyrics` in both orientations show no cover.
 - Fix idea: always draw the still cover under the video, as `HeroArtworkView` already does.
 - Size: small
 
@@ -122,6 +124,7 @@ Not covered: UI audit run 51803356869 (small and Max iPhone, landscape, accessib
 - Severity / Status: Low · CONFIRMED (code)
 - You would notice: mini player and row buttons are easy to miss.
 - Cause: UI/Shell/MiniPlayerView.swift:124 (32x32), :162 (28x28); UI/DesignSystem/SongRow.swift:75 (32x40 ••• button); UI/Player/PlayerVolumeRow.swift:122 (28x32); also the 28-34 pt chips in UI/YouTube/YTDiscoverView.swift and the colour swatches in UI/Settings/Customize/CustomizeView.swift (34 pt, VoiceOver reads the hex code).
+- Also from the accessibility trees (run 51803356869): the player's "Remaining Time" button is 33x14; the queue's "Reorder" is 50x16, "Clear" 33x16, "Save Queue as Playlist" 13x12.
 - Fix idea: keep the icon size, add a 44x44 hit area (`frame` + `contentShape`).
 - Size: small
 
@@ -202,19 +205,28 @@ Not covered: UI audit run 51803356869 (small and Max iPhone, landscape, accessib
 - Fix idea: play that song by id, or do nothing and refresh the widget.
 - Size: small
 
-### A2-28 · The "AutoMix" button in the queue breaks into two lines
-- Severity / Status: Low · CONFIRMED (screenshot)
-- You would notice: in the queue the button reads "AutoMi" with "x" on the next line.
-- Cause: Orfeo/UI/Player/QueueView.swift:203-224 gives the chips equal width and the title has no `lineLimit` or `minimumScaleFactor`.
-- Evidence: `iphone-queue.png`, run 51122151095.
-- Fix idea: `lineLimit(1)` with `minimumScaleFactor(0.8)`.
+### A2-28 · The queue buttons (Shuffle, Repeat, AutoMix) break letter by letter
+- Severity / Status: Medium · CONFIRMED (screenshots)
+- You would notice: on iPad mini in portrait the three buttons read vertically ("S h uf fl e"). On iPhone "AutoMix" reads "AutoMi" with "x" below.
+- Cause: Orfeo/UI/Player/QueueView.swift:170-186 puts four chips in one row and :203-224 gives the titles no `lineLimit`, `minimumScaleFactor` or fallback.
+- Evidence: `ipad-mini-land-queue-rotated.png` (portrait, run 51803356869); `iphone-queue.png` (run 51122151095).
+- Fix idea: show icons only when the titles do not fit (`ViewThatFits`).
 - Size: small
+
 
 ### A2-29 · Storage page measures folders on the main thread
 - Severity / Status: Low · SUSPECTED (a hitch needs a device and a big cache to measure)
 - You would notice: a short freeze when opening Settings > Storage.
 - Cause: Orfeo/UI/Settings/StorageView.swift:214-240 `refreshSizes` walks the animated artwork folder and builds a Nuke `DataCache` to read `totalSize`, all synchronously from the view.
 - Fix idea: do it in a detached task.
+- Size: small
+
+### A2-30 · VoiceOver finds extra buttons with no name in song and artist lists
+- Severity / Status: Low · CONFIRMED (accessibility trees)
+- You would notice: swiping through Songs, Favorite Songs or Artists with VoiceOver, each row has a stop that only says "button".
+- Cause: Songs rows: the artwork (48x48) is its own nameless button (Orfeo/UI/Library/SongsView.swift:89-91, the button trait is added to a row whose children are not combined). Artists rows: the hidden link under the row (Orfeo/UI/Library/ArtistsView.swift:122-126) shows as a nameless 7x12 button.
+- Evidence: `ipad-mini-land-songs.ax.txt` (`button '' [299,230 48x48]`), `ipad-mini-land-artists.ax.txt` (`button '' [1103,371 7x12]`), run 51803356869.
+- Fix idea: combine the row into one element; use a plain `NavigationLink` for artists.
 - Size: small
 
 ## Older notes

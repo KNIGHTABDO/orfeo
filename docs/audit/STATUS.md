@@ -23,9 +23,9 @@ anything about where secrets are, goes in `.recovery/audit-private/` on the PC (
 ## Phase 2: audit
 Two rounds maximum per agent (the user's decision, 2026-12-25). Audited code: main at `031c65e`.
 - [ ] Round 1: every agent reads its whole area. Done: agents 1, 3, 4.
-- [ ] Round 2 (last): weak spots, plus trying to disprove another agent's Critical and High bugs (1 checks 2, 2 checks 3, 3 checks 4, 4 checks 1). Done: agent 1 (agent 2 had no High bugs yet, so the lead checks agent 2's). Done: agent 3. Running: agent 4.
+- [ ] Round 2 (last): weak spots, plus trying to disprove another agent's Critical and High bugs (1 checks 2, 2 checks 3, 3 checks 4, 4 checks 1). Done: agent 1 (agent 2 had no High bugs yet, so the lead checks agent 2's). Done: agents 3, 4.
 
 ## Phase 3
-Lead's own checks so far (code read line by line): A1-01, A1-02, A1-03, A1-18, A1-19, A3-02, A3-05, A3-06, A3-07, A3-08, A3-09, A3-10 are real. A3-01 needs a correction (covers are also in a private GitHub vault, by hand, Dec 23).
-Test leftovers to remove after the last agent stops: playlist "audit-a3 mix", artwork jobs 395-397 (Carefree, Monkeys Spinning Monkeys, Sneaky Snitch) and their covers.
+Lead's own checks so far (code read line by line): A1-01, A1-02, A1-03, A1-18, A1-19, A3-02, A3-05, A3-06, A3-07, A3-08, A3-09, A3-10 are real. Also A3-S3, A3-S5, A4-02, A4-05, A4-17. A1-18: real, but after about 20 to 45 s without data. A1-02: only if the second account already has a backup. A3-01 needs a correction (covers are also in a private GitHub vault, by hand, Dec 23).
+Test leftovers removed on 2026-12-25: 4 test songs, playlist "audit-a3 mix", covers of the 3 test albums. Left on purpose (no delete function, harmless): queue rows of jobs 395-397, Navidrome's "missing" rows, `audit-*` Knight sessions.
 - [ ] Lead checks every Critical and High bug, removes duplicates, writes `REPORT.md`

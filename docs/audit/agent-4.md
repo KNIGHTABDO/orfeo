@@ -10,7 +10,7 @@ Done on the live server (read only): queue counts and events, Oracle render jour
 
 Tests run here: Node 32 of 33 pass (the failing one uses shell-script fakes, so Windows only), `test_worker.py` 7/7, `test_vast.py` 7/8 (A4-09).
 
-Not tested: nothing on a real iPhone/iPad or CI (no Swift probe run); app bugs are proven from code. Colab, Kaggle and vast.ai were not started. Wrong-album matches on m8tec were not queried.
+Not tested: nothing on a real iPhone/iPad or CI (no Swift probe run); app bugs are proven from code. Colab, Kaggle and vast.ai were not started. Round 2 queried m8tec for wrong-album matches (20 of the 55 Apple-art albums).
 
 ## Numbers from the live queue (2026-12-25)
 
@@ -20,29 +20,37 @@ Not tested: nothing on a real iPhone/iPad or CI (no Swift probe run); app bugs a
 
 ## Bugs
 
-### A4-01 · Live factory is not paused: it is planning new albums with AI today
-- Severity / Status: High · CONFIRMED (seen 2026-12-25)
-- You would notice: the AI quota is used although planning was meant to be paused. A pause set in the service can also come back on by itself after a restart.
-- Cause: `server/orfeo-artwork/src/config.mjs` `config = { ...DEFAULTS, ...readFile(), ...fromEnv() }`: env variables win over saved settings. The server compose sets `ORFEO_ARTWORK_AUTOSCAN=true` (also RENDERER, COLAB_AUTO, CRITIC, PAUSE_ON_BATTERY). `updateConfig` only writes config.json, so `PUT /settings {autoscan:false}` or a renderer change is undone on the next container restart.
-- Evidence: the training log records a pause on 2026-12-20 (`nightPause` 00:00-24:00, `autoscan` false). The live config.json (last written 2026-12-23 16:42 UTC) has `autoscan: true`, `nightPause: false`. I cannot tell who changed it. On 2026-12-25 the watcher queued new albums (jobs 394, 395, 396 from 14:16 UTC) and agy planned them (4 plan events that day); 394 and 395 were published. The `autoscan` half of the pause could not have survived the container restart of 2026-12-21 anyway, because of the env variable.
-- Fix idea: saved settings win over compose defaults (or remove AUTOSCAN from compose); add one explicit "planning paused" switch. Someone must decide now whether to pause the live factory (I did not touch it).
+### A4-01 · Env variables from compose beat settings saved in Studio after a restart
+- Severity / Status: Medium · CONFIRMED (round 2: planning today is NOT a bug, it was switched back on 2026-12-23)
+- You would notice: you turn off auto-scan (or change the renderer, critic, battery pause) in Studio, and the next deploy or container restart silently turns it back. For auto-scan that spends AI quota you meant to keep.
+- Cause: `server/orfeo-artwork/src/config.mjs` `config = { ...DEFAULTS, ...readFile(), ...fromEnv() }`; the server compose sets AUTOSCAN=true, RENDERER, COLAB_AUTO, CRITIC, PAUSE_ON_BATTERY. `updateConfig` only writes config.json.
+- Evidence: code path. `nightPause` is not set by env, so a night-pause window survives a restart (the workaround, and why this is not High).
+- Fix idea: saved settings win over compose defaults, or remove those variables from compose.
 - Size: small
 
 ### A4-02 · The app never picks up new art for an album it already has a clip for
-- Severity / Status: High · CONFIRMED (code)
-- You would notice: after "Make New Art", "Redo" or "Use" on a Knight card, or a server re-render, the old clip keeps playing for ever. The settings screen says "It shows the next time this album plays", which is not true.
+- Severity / Status: Medium · CONFIRMED (code; lowered in round 2: "Check for New Art", clearing the artwork cache in Storage, or an iOS cache purge refresh it)
+- You would notice: after "Make New Art", "Redo" or "Use" on a Knight card, or a server re-render, the old clip keeps playing until you press "Check for New Art" or clear the cache. The settings screen says "It shows the next time this album plays", which is not true.
 - Cause: `Orfeo/Core/Artwork/AnimatedArtworkStore.swift:82` returns the cached file before any check; no version, ETag or age is kept. `UI/Settings/AnimatedArtworkSettingsView.swift:97-107` (redo) and `UI/Knight/KnightArtworkCard.swift:153-178` (use, redo) never call `artwork.forget`. Only the "Check for New Art" button does (`AnimatedArtworkSettingsView.swift:113`).
 - Evidence: the only callers of `forget` are that button. The factory sends `ETag` and `max-age=300`, the app never asks again. 81 albums were re-rendered as v2 on 2026-12-23; a device that already had v1 still shows v1.
 - Fix idea: keep the published job/version in index.json and re-check it (cheap GET of the album) once a day and after redo/use.
 - Size: medium
 
 ### A4-03 · The tall stage picture and video layers can never be made on the server
-- Severity / Status: High · CONFIRMED
+- Severity / Status: Medium · CONFIRMED (lowered in round 2: the job still publishes a usable, cropped tall clip)
 - You would notice: every tall (full-screen / lock screen) clip is an extension or crop of the square, not its own composition. Plans that ask for video fall back to code.
 - Cause: `src/pipeline.mjs:220-221` adds `STAGE_LAYER` (provider `aistudio-image`) unless `tallStage` is false. These providers start `kapi` at a laptop path that does not exist in the container (`src/config.mjs` `kapi`).
 - Evidence: queue.db events: "tall stage plate failed, the tall output will be a crop" 408 times over 310 jobs, 2026-12-20 to 2026-12-25 (today included). "spawn .../kapi ENOENT" on image and video providers.
 - Fix idea: set `ORFEO_ARTWORK_TALL_STAGE=false` or give the container a working image provider; do not list providers whose binary is missing.
 - Size: small (to stop the failures), large (to make real tall art)
+
+### A4-21 · Another artist's animated cover is accepted as the album's own
+- Severity / Status: Medium · CONFIRMED (live lookup, 2026-12-25)
+- You would notice: "Legends Never Die - Single" by League of Legends shows the animated cover of Juice WRLD's album "Legends Never Die". The server factory also believes Apple has art for it, so it never makes its own.
+- Cause: the mirror matches loosely and replies with the `artist` and `album` it matched; both clients read only `url`/`url_tall`. App: `Orfeo/Core/Artwork/HLSArtwork.swift:35-39` (`Reply`). Server: `server/orfeo-artwork/src/m8tec.mjs:35`. The candidate "League of Legends" (split at the comma, trailing "- Single" removed) triggers it.
+- Evidence: GET search artist=League of Legends, album=Legends Never Die returns artist "Juice WRLD". 1 wrong of the 20 Apple-art albums I checked; the other 19 matched. The other 35 were not checked (request budget).
+- Fix idea: compare the returned artist (normalised, any shared artist name) before accepting; treat a mismatch as a miss. Clear that album's cached clip and `has_motion`.
+- Size: small
 
 ### A4-04 · A small but valid clip is rejected, and the retries only re-read the same file
 - Severity / Status: Medium · CONFIRMED (job 327)
@@ -52,13 +60,13 @@ Not tested: nothing on a real iPhone/iPad or CI (no Swift probe run); app bugs a
 - Fix idea: check with ffprobe (streams, frames, duration), not size.
 - Size: small
 
-### A4-05 · main has the broken light sweep; only the server's uncommitted scene.html has the seamless one
+### A4-05 · Two covers still serve the broken light sweep; the server lacks main's `iterRect`
 - Severity / Status: Medium · CONFIRMED
-- You would notice: covers with a light sweep flash once per loop (the light jumps away at the restart). The next server deploy from main brings this back.
-- Cause: `server/orfeo-artwork/render/scene.html` (lightSweep, "const x = -W + k * 3 * W"): at k=0 the band is still on the canvas, at k→1 it is gone. The live server file has `x = (2 * k - 1) * (W * W + H * H) / W`, which starts and ends fully off screen. That line was never committed. (The task note had this the other way round.)
-- Evidence: computed mean band strength, first frame vs last frame: main 0.167 → 0.000 (square) and 0.340 → 0.033 (tall); server 0.000 → 0.000. 84 covers published before 2026-12-23 used lightSweep; 81 were re-rendered as v2 with the server file. Jobs 3 and 67 (Damaged Thoughts, Freestyle#2) still serve the old render.
-- The other difference, `iterRect` (in main, missing on the server): no render task in the live queue uses `const [x,y,w,h] = h.rect()`, so it has hit 0 jobs. A new plan using it would fail its layer until main is deployed.
-- Fix idea: copy the server's lightSweep line into main before any deploy; then re-render the 2 albums.
+- You would notice: Damaged Thoughts (job 3) and Freestyle#2 (job 67) flash once per loop.
+- Cause: main had lost the seamless lightSweep line (it existed only in the server's uncommitted `render/scene.html`) until this audit; the lead is putting it into main. These two jobs were rendered before 2026-12-23 and were not re-rendered.
+- Evidence: mean band strength, first vs last frame: old main 0.167 → 0.000 (square) and 0.340 → 0.033 (tall); server line 0.000 → 0.000.
+- Also: the server still lacks `iterRect` (in main). No task in the live queue uses `const [x,y,w,h] = h.rect()`, so 0 jobs hit; such a layer would fail until main is deployed.
+- Fix idea: deploy main, re-render the 2 albums.
 - Size: small
 
 ### A4-06 · 47 published covers are the built-in generic template
@@ -162,6 +170,14 @@ Not tested: nothing on a real iPhone/iPad or CI (no Swift probe run); app bugs a
 - Fix idea: size cap with least-recently-used removal; delete `*.part.mp4` at start.
 - Size: small
 
+### A4-22 · A write error during a render upload crashes the whole factory
+- Severity / Status: Low · CONFIRMED (mechanism reproduced; needs a disk-full or permission error)
+- You would notice: the artwork service restarts while a worker uploads, again on each retry.
+- Cause: `server/orfeo-artwork/src/remote.mjs:104` `fs.createWriteStream` has no `error` listener; `bin/orfeo-artwork.mjs` handles `unhandledRejection` only, so the stream's error event ends the process.
+- Evidence: a local port of the upload loop writing to an unwritable path exits with code 1, "Unhandled 'error' event". The server disk is at 31 percent today.
+- Fix idea: use `stream.promises.pipeline` with a size-limit transform, and remove the partial file on failure.
+- Size: small
+
 ## Older notes
 
 - handoff-phase3 "new art shows only after Check for New Art or the 6 h re-check": still there, and worse: a cached clip is never re-checked (A4-02).
@@ -170,15 +186,15 @@ Not tested: nothing on a real iPhone/iPad or CI (no Swift probe run); app bugs a
 - handoff-phase6 "demo clip cannot be decoded in CI": not checked.
 - PERF doc "30/30 tests pass": now 32/33 on Windows (test uses shell scripts).
 - PLAN doc lookup order (m8tec, own server, animated webp): matches the code.
-- EXPERIMENT_LOG "h.rect() TypeError" and "sync scene.html to the VM": main has `iterRect`, the VM does not; 0 live jobs hit (see A4-05). The pause it records was lifted (A4-01).
+- EXPERIMENT_LOG "h.rect() TypeError" and "sync scene.html to the VM": main has `iterRect`, the VM does not; 0 live jobs hit (see A4-05). The pause it records was lifted deliberately on 2026-12-23.
 - f1-lockscreen-art: items 2-4 are in the code. Item 1 (re-mux fragmented MP4) was replaced by using the file as it is; whether the lock screen animates m8tec files needs a device.
-- luna ART-01 (cache keys not per account): still there, low risk with one server. ART-02: `HeroArtworkView` still assigns after `await` without a cancel check (`AnimatedArtworkView.swift:45-48`). ART-03 (id to file name): still there, not reachable with Navidrome ids. ART-04 (429 = "no art"): still there (A4-08). ART-05 (no size/frame limits in download and convert): still there. ART-06 (lock-screen file can be deleted under the system): still there. ART-07 (palette cache): not rechecked.
+- luna ART-01 (cache keys not per account): still there, low risk with one server. ART-02: `HeroArtworkView` still assigns after `await` without a cancel check (`AnimatedArtworkView.swift:45-48`); not filed, because its one caller (the album header) only changes song within one album, so I see no visible effect. ART-03 (id to file name): still there, not reachable with Navidrome ids. ART-04 (429 = "no art"): still there (A4-08). ART-05 (no size/frame limits in download and convert): still there. ART-06 (lock-screen file can be deleted under the system): the path still exists (`delete`/`removeCrops` in `AnimatedArtworkStore.swift`); not filed, a re-download publishes a new artwork ID and the worst case is a static cover for a moment. ART-07 (palette cache): not rechecked.
 
 ## Seen in other areas
 
 - CI does not run the artwork server tests (`.github/workflows` has no reference to them).
 - Studio backup archive holds `queue.db` but not the published clips; the restic backup of `/srv/orfeo` does include them.
-- Studio's artwork settings switch is affected by A4-01 (env beats saved values).
+- Studio's artwork settings switch is affected by A4-01 (env beats saved values after a restart).
 - The server copy of `server/orfeo-artwork` differs from main (README, scene.html, config.mjs, tests; no `vast/`, `native/`, Oracle deploy files).
 - 1 album (job 395, published today) is already marked missing in Navidrome.
 
@@ -192,3 +208,20 @@ Not tested: nothing on a real iPhone/iPad or CI (no Swift probe run); app bugs a
 - Caddy does not expose settings, jobs, director, events, plan or pairing approval.
 - Looping player: `AVPlayerLooper`, muted, paused off screen / in background / with Reduce Motion; the player uses one decoder per clip.
 - Oracle deploy files on the server match the repo.
+
+## Round 2 checks (no new bug unless listed above)
+
+- App: the only animated-artwork views are the album header, full player (stage or background, never both), its background and the Knight card. Mini player, grids and CarPlay use static covers, so there is no grid decoder pile-up. Full player and background clear the previous album's clip and check cancellation after the lookup. Lock-screen handlers are nonisolated, return values (no completion to call twice) and render the preview up front.
+- Not testable without a device: whether the album header keeps decoding under the full-screen player, return from background, whether the lock screen animates. `AnimatedArtworkService.prefetch` starts one download per album with no concurrency limit.
+- Queue: restart voids job leases (`bin/orfeo-artwork.mjs:16`) and jobs resume at their step; render tasks expire and requeue; claiming is a conditional UPDATE, so two workers cannot claim one task. An upload that started before its lease expired can still write the shared `.remote-*` file (checked only at request start); narrow window, not filed. A retagged or deleted album keeps its old art and a new album id would be planned again (job 395); not filed.
+- training/: `baseline.py` and `remote_pack.py` reach the server over SSH only to run a tokenizer under `nice`; I found no write to the live factory. The Colab, Kaggle and vast workers use the render API only.
+- m8tec: library has 367 albums, 55 with Apple art. Slash-joined artists still matched. Mix suffixes such as "- Radio Edit" stay in the cleaned title, which may cause misses; not proven.
+
+## Cross-check of agent 1
+
+- A1-01 · HOLDS (High). `isInterrupted` is written only at `PlayerEngine+Playback.swift:669` and `:679`; `beginPlayback` (`PlayerEngine.swift:237-244`) does not reset it, so `resume()` returns at `:561`. No foreground or media-reset path clears it. Apple does not promise an "ended" after every "began". How often that happens is unmeasured; force-quitting recovers.
+- A1-02 · HOLDS (High), with a precondition the entry should state: the second account must already have a backup. Without one, nothing is deleted (`AccountBackupService.swift:156` needs `remote`). With one: apply at `:157-160` removes chats (`BackupSnapshot.swift` `writeConversations`), and switching back uploads over account 1 at `:168-172`.
+- A1-03 · HOLDS (High). No merge at `AccountBackupService.swift:156-172`, and `KnightConversationStore` has no other sync. It needs a second device with a local change not yet synced when it first reads the newer backup.
+- A1-18 · LOWER to Medium. The path holds (a tapped song is parked with `userWantsPlaying = false`, `PlayerEngine+Playback.swift:953-954`), but "a short moment" is too strong: 8 s is only the first reload. Giving up takes about 45 s of stall (`PlaybackWatchdog.swift:263-271`) or repeated hard load errors after the loader's own retries (`YouTubeResourceLoader.swift` `fetch`), and "Tap Retry" recovers.
+- A1-17 · HOLDS (Medium). `prepareRetry` (`YouTubeMusic.swift:618-630`) only skips a rendition or tries a small direct file, never the server; `PlaybackWatchdog.swift:296` needs `rung >= 3` and also excludes `expiredURL`. Frequency of refused HLS is unmeasured.
+- A1-19 · HOLDS (Medium). `markPlayed` has no caller and no other code or SQL trigger writes `playEvent`.

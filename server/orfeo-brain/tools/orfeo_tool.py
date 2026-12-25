@@ -6,6 +6,7 @@ Usage: orfeo-tool <command> [args]   (prints JSON)
   library.stats                      counts, total time, newest album
   library.recent [days=14] [limit=30] albums added lately
   library.albums [query] [limit=50]  find albums by name or artist
+  library.songs <query> [limit=100]  find songs by title or track artist
   library.album <albumId|name>       one album with its tracks, BPM, key, energy
   library.genres                     genres and how many tracks
   library.top [limit=20]             most played tracks
@@ -35,6 +36,7 @@ if _TOOLS_DIR not in sys.path:
     sys.path.insert(0, _TOOLS_DIR)
 
 import music_ops  # noqa: E402
+import song_match  # noqa: E402
 
 NAVIDROME_DB = music_ops.default_navidrome_db()
 AUTOMIX_DB = os.environ.get("ORFEO_AUTOMIX_DB", os.path.expanduser("~/automix/data/analysis.db"))
@@ -68,12 +70,16 @@ ALBUM_COLS = ("select id, name, album_artist as artist, genre, min_year as year,
               "round(duration/60.0,1) as minutes, substr(created_at,1,19) as added from album")
 
 
+# Navidrome keeps the rows of deleted albums, so only albums with a file left count.
+PRESENT = "exists (select 1 from media_file m where m.album_id = album.id and m.missing = 0)"
+
+
 def library_stats(_args):
     con = nav()
-    a = con.execute("select count(*), sum(duration) from album").fetchone()
+    a = con.execute(f"select count(*), sum(duration) from album where {PRESENT}").fetchone()
     t = con.execute("select count(*) from media_file where missing=0").fetchone()[0]
-    ar = con.execute("select count(distinct album_artist) from album").fetchone()[0]
-    newest = rows(con.execute(ALBUM_COLS + " order by created_at desc limit 3"))
+    ar = con.execute(f"select count(distinct album_artist) from album where {PRESENT}").fetchone()[0]
+    newest = rows(con.execute(ALBUM_COLS + f" where {PRESENT} order by created_at desc limit 3"))
     out({"albums": a[0], "tracks": t, "artists": ar, "hours": round((a[1] or 0) / 3600, 1), "newest": newest})
 
 
@@ -81,7 +87,7 @@ def library_recent(args):
     days = int(args[0]) if args else 14
     limit = int(args[1]) if len(args) > 1 else 30
     con = nav()
-    r = rows(con.execute(ALBUM_COLS + " where created_at >= datetime('now', ?) order by created_at desc limit ?",
+    r = rows(con.execute(ALBUM_COLS + f" where {PRESENT} and created_at >= datetime('now', ?) order by created_at desc limit ?",
                          (f"-{days} days", limit)))
     out({"days": days, "count": len(r), "albums": r})
 
@@ -90,10 +96,29 @@ def library_albums(args):
     q = args[0] if args else ""
     limit = int(args[1]) if len(args) > 1 else 50
     con = nav()
-    like = f"%{q}%"
-    r = rows(con.execute(ALBUM_COLS + " where name like ? or album_artist like ? order by album_artist, name limit ?",
-                         (like, like, limit)))
-    out({"query": q, "count": len(r), "albums": r})
+    found = matching(rows(con.execute(ALBUM_COLS + f" where {PRESENT} order by album_artist, name")), q,
+                     ("name", "artist"))
+    out({"query": q, "count": len(found), "albums": found[:limit]})
+
+
+def matching(items, query, keys):
+    """Items whose `keys` together hold every word of the query, ignoring case and accents."""
+    words = song_match.fold(query).split()
+    if not words:
+        return items
+    return [i for i in items if all(w in song_match.fold(" ".join(str(i[k] or "") for k in keys)) for w in words)]
+
+
+def library_songs(args):
+    if not args:
+        fail("usage: orfeo-tool library.songs <query> [limit]")
+    limit = int(args[1]) if len(args) > 1 else 100
+    con = nav()
+    songs = rows(con.execute("select title, artist, album from media_file where missing = 0 "
+                             "order by artist, album, disc_number, track_number"))
+    found = matching(songs, args[0], ("title", "artist"))
+    by_artist = len(matching(songs, args[0], ("artist",)))
+    out({"query": args[0], "count": len(found), "by_this_artist": by_artist, "songs": found[:limit]})
 
 
 def automix_info(track_ids):
@@ -126,7 +151,8 @@ def library_album(args):
     con = nav()
     a = con.execute(ALBUM_COLS + " where id = ?", (args[0],)).fetchone()
     if a is None:
-        a = con.execute(ALBUM_COLS + " where name like ? order by created_at desc limit 1", (f"%{args[0]}%",)).fetchone()
+        a = con.execute(ALBUM_COLS + f" where name like ? and {PRESENT} order by created_at desc limit 1",
+                        (f"%{args[0]}%",)).fetchone()
     if a is None:
         fail(f"no album matches {args[0]!r}")
     a = dict(a)
@@ -156,7 +182,7 @@ def library_top(args):
     r = rows(con.execute(
         "select m.title, m.artist, m.album, a.play_count as plays, substr(a.play_date,1,19) as last_played "
         "from annotation a join media_file m on m.id = a.item_id "
-        "where a.item_type='media_file' and a.play_count > 0 order by a.play_count desc limit ?", (limit,)))
+        "where a.item_type='media_file' and a.play_count > 0 and m.missing = 0 order by a.play_count desc limit ?", (limit,)))
     out({"tracks": r})
 
 
@@ -316,21 +342,28 @@ def music_batch(args):
         sys.exit(1)
 
 
+def _playlist(args, mode):
+    res = music_ops.add_to_playlist(args[0], args[1:], mode=mode, navidrome_db=NAVIDROME_DB)
+    out(res)
+    if not res.get("ok"):
+        sys.exit(1)
+
+
 def playlist_create(args):
     if len(args) < 1:
         fail("usage: orfeo-tool playlist.create <name> <relpath...>")
-    out(music_ops.playlist_upsert(args[0], args[1:], mode="create"))
+    _playlist(args, "create")
 
 
 def playlist_add(args):
     if len(args) < 2:
         fail("usage: orfeo-tool playlist.add <name> <relpath...>")
-    out(music_ops.playlist_upsert(args[0], args[1:], mode="add"))
+    _playlist(args, "add")
 
 
 COMMANDS = {
     "library.stats": library_stats, "library.recent": library_recent, "library.albums": library_albums,
-    "library.album": library_album, "library.genres": library_genres, "library.top": library_top,
+    "library.album": library_album, "library.songs": library_songs, "library.genres": library_genres, "library.top": library_top,
     "music.check": music_check, "music.add": music_add, "music.batch": music_batch,
     "playlist.create": playlist_create, "playlist.add": playlist_add,
     "artwork.plan": artwork_plan, "artwork.queue": artwork_queue, "artwork.status": artwork_status,

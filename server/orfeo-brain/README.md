@@ -13,6 +13,10 @@ Hermes, so the app (`HermesClient.swift`) works unchanged.
 - `workspace/AGENTS.md`: Knight's brief (style, add-song procedure, reply blocks, animated covers).
 - `tools/orfeo_tool.py`: `orfeo-tool library.* | artwork.*`, prints JSON. Reads the Navidrome and AutoMix DBs
   read-only; artwork calls go to the factory (`docs/artwork-api.md`).
+- `tools/song_match.py`: the one "same song?" rule (duplicate check, YouTube search, cover lookup).
+- `tools/navidrome_playlists.py`: playlists made in the app are edited through the Subsonic API, signed in with
+  `ORFEO_NAVIDROME_URL` / `_USER` / `_PASSWORD`, else `MUSIC_DOMAIN` and `NAVIDROME_ADMIN_*` from the stack's
+  `.env` (`ORFEO_STACK_ENV`, default `/srv/orfeo/app/server/cloud/.env`).
 - `artwork_stub.py`: a stand-in factory for tests (opt-in).
 
 ## Install / switch

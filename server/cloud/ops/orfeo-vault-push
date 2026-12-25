@@ -57,12 +57,15 @@ fi
 
 if [ ! -e "$VAULT/state/orfeo-state.tar.zst.enc" ] || [ -n "$(find "$VAULT/state/orfeo-state.tar.zst.enc" -mtime +6)" ]; then
   mkdir -p "$VAULT/state"
-  tar -C / --zstd -cf - --exclude='srv/orfeo/data/*/cache' --exclude='srv/orfeo/data/navidrome/artwork' --exclude='srv/orfeo/data/automix/yt-cache' --exclude='srv/orfeo/data/automix/torch' \
-      --exclude='srv/orfeo/data/dashboard/backups' --exclude='*.db' --exclude='*.db-wal' --exclude='*.db-shm' \
-      srv/orfeo/data srv/orfeo/config srv/orfeo/app srv/orfeo/orfeo-brain var/backups/orfeo/db etc/systemd/system 2>/dev/null \
+  rm -f "$VAULT/state/new.enc"
+  # tar answers 1 when a log or cache file changed while it was read; the databases are finished copies, so that is fine.
+  { tar -C / --zstd -cf - --exclude='srv/orfeo/data/*/cache' --exclude='srv/orfeo/data/navidrome/artwork' --exclude='srv/orfeo/data/automix/yt-cache' --exclude='srv/orfeo/data/automix/torch' \
+      --exclude='srv/orfeo/data/dashboard/backups' --exclude='srv/orfeo/*.db' --exclude='srv/orfeo/*.db-wal' --exclude='srv/orfeo/*.db-shm' \
+      srv/orfeo/data srv/orfeo/config srv/orfeo/app srv/orfeo/orfeo-brain var/backups/orfeo/db etc/systemd/system || [ $? = 1 ]; } \
     | openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -pass "file:$KEY" -out "$VAULT/state/new.enc"
   # Prove that it opens before it replaces the old one.
-  openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass "file:$KEY" -in "$VAULT/state/new.enc" | tar --zstd -tf - | grep -q 'navidrome.db$'
+  openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass "file:$KEY" -in "$VAULT/state/new.enc" | tar --zstd -tf - > /run/orfeo-vault.state
+  grep -q 'navidrome.db$' /run/orfeo-vault.state
   [ "$(stat -c %s "$VAULT/state/new.enc")" -lt $((95 * 1024 * 1024)) ] || { echo "state archive is too big for GitHub"; exit 1; }
   mv "$VAULT/state/new.enc" "$VAULT/state/orfeo-state.tar.zst.enc"
   chown -R ubuntu:ubuntu "$VAULT/state"

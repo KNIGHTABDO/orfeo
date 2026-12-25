@@ -6,6 +6,8 @@ import json
 import os
 import re
 import subprocess
+import shutil
+import tempfile
 import sys
 from pathlib import Path
 from typing import Any
@@ -38,9 +40,17 @@ def ytdlp_base_args() -> list[str]:
         "--extractor-args",
         f"youtubepot-bgutilhttp:base_url={config.BGUTIL_URL}",
     ]
-    if config.COOKIES_PATH.exists() and config.COOKIES_PATH.stat().st_size > 10:
-        args.extend(["--cookies", str(config.COOKIES_PATH)])
     return args
+
+
+def run_ytdlp(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess:
+    # yt-dlp saves its cookie jar on exit. Keep Studio's uploaded session immutable.
+    with tempfile.TemporaryDirectory() as folder:
+        try:
+            session = shutil.copyfile(config.COOKIES_PATH, os.path.join(folder, "session.txt"))
+        except FileNotFoundError:
+            return subprocess.run(cmd, **kwargs)
+        return subprocess.run([*cmd[:3], "--cookies", session, *cmd[3:]], **kwargs)
 
 
 def fetch_itunes_cover(artist: str, title: str, album: str = "") -> bytes | None:
@@ -193,7 +203,7 @@ def search_youtube_candidates(query: str, count: int = 5) -> list[dict[str, Any]
         "--flat-playlist",
         "--no-playlist",
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    proc = run_ytdlp(cmd, capture_output=True, text=True, timeout=60)
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "yt-dlp search failed").strip()
         raise RuntimeError(err[-500:])
@@ -257,12 +267,28 @@ def pick_best_candidate(candidates: list[dict[str, Any]], target_title: str, tar
     return max(candidates, key=score)
 
 
+class MediaNodeUnreachable(RuntimeError):
+    """The googlevideo node YouTube assigned cannot be reached from this host.
+
+    YouTube keeps assigning the same node group for a few minutes, so retrying at once is
+    useless: callers should move on and try again later.
+    """
+
+
+_UNREACHABLE_MARKERS = ("unreachable", "timed out", "failed to establish a new connection", "failed to resolve")
+
+
 def download_audio_to_path(url: str, target_path: Path, fmt: str = "mp3") -> Path:
     """Download URL via yt-dlp directly into target_path (transcoding cleanly to mp3 or m4a)."""
     target_path.parent.mkdir(parents=True, exist_ok=True)
     stem_out = str(target_path.with_suffix("")) + ".%(ext)s"
     ext = "mp3" if fmt == "mp3" else "m4a"
     cmd = ytdlp_base_args() + [
+        "--force-ipv4",
+        "--socket-timeout",
+        "10",
+        "--retries",
+        "1",
         "-f",
         "bestaudio[ext=m4a]/bestaudio/best",
         "--no-playlist",
@@ -278,9 +304,11 @@ def download_audio_to_path(url: str, target_path: Path, fmt: str = "mp3") -> Pat
         stem_out,
         url,
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=240)
+    proc = run_ytdlp(cmd, capture_output=True, text=True, timeout=240)
     if proc.returncode != 0:
         err = (proc.stderr or proc.stdout or "yt-dlp download failed").strip()
+        if "googlevideo.com" in err and any(m in err.lower() for m in _UNREACHABLE_MARKERS):
+            raise MediaNodeUnreachable(err[-600:])
         raise RuntimeError(err[-600:])
     final = target_path.with_suffix(f".{ext}")
     if not final.exists():

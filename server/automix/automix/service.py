@@ -21,7 +21,7 @@ from collections import OrderedDict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import planner, playlists, recognize, showcase, songs
-from .youtube import VIDEO_ID, YouTube
+from .youtube import MUSIC_DIR, VIDEO_ID, YouTube
 from .analyze import ANALYSIS_VERSION
 
 log = logging.getLogger("automix")
@@ -306,11 +306,26 @@ def make_handler(store: Store, worker: Worker, auth: Auth, yt: YouTube):
                 return None
             return parts[5], (parts[6] if len(parts) > 6 else "")
 
-        def _yt_audio(self, video_id: str):
-            if not VIDEO_ID.match(video_id):
+        def _yt_audio(self, video_id: str, user: str):
+            if not VIDEO_ID.fullmatch(video_id):
                 return self._send(400, {"error": "bad video id"})
             try:
-                file_path = yt.audio_path(video_id)
+                admin = songs.is_admin(NAVIDROME_DB, user)
+                local = None
+                if admin:
+                    db = sqlite3.connect(f"file:{NAVIDROME_DB}?mode=ro", uri=True, timeout=2)
+                    try:
+                        row = db.execute("""SELECT m.path FROM media_file m JOIN library l ON m.library_id=l.id
+                            WHERE m.missing=0 AND l.path=? AND m.comment IN (?, ?, ?) LIMIT 1""",
+                            (MUSIC_DIR, "https://www.youtube.com/watch?v=" + video_id,
+                             "https://music.youtube.com/watch?v=" + video_id, "https://youtu.be/" + video_id)).fetchone()
+                    finally:
+                        db.close()
+                    if row:
+                        candidate = os.path.realpath(os.path.join(MUSIC_DIR, row[0]))
+                        if candidate.startswith(os.path.realpath(MUSIC_DIR) + os.sep) and os.path.isfile(candidate):
+                            local = candidate
+                file_path = yt.audio_path(video_id, admin=admin, local=local)
             except Exception as exc:
                 return self._send(502, {"error": str(exc)[-300:]})
             self._send_file(file_path, "audio/mp4")
@@ -452,7 +467,7 @@ def make_handler(store: Store, worker: Worker, auth: Auth, yt: YouTube):
                 except Exception as exc:
                     return self._send(503, {"error": str(exc)[-300:]})
             if path.startswith("/automix/v1/yt/audio/"):
-                return self._yt_audio(path.rsplit("/", 1)[-1])
+                return self._yt_audio(path.rsplit("/", 1)[-1], query["u"])
             if path.startswith("/automix/v1/yt/import/"):
                 job = yt.import_status(path.rsplit("/", 1)[-1])
                 return self._send(200, job) if job else self._send(404, {"error": "no such import"})

@@ -1,6 +1,7 @@
 // The queue: one SQLite file that survives reboots. Every step also writes its files to disk, so a crashed job
 // restarts from its last finished step (see pipeline.mjs).
 import { DatabaseSync } from 'node:sqlite';
+import { config } from './config.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { lookOf, heroOf } from './concepts.mjs';
@@ -133,7 +134,7 @@ export class Queue {
     const row = this.q(`SELECT * FROM jobs WHERE
         ((state IN ('new','concept','layers','compositing','review')) OR (state='retry_later'))
         AND (retry_at IS NULL OR retry_at <= ?) AND (lease_until IS NULL OR lease_until < ?)
-        ORDER BY priority DESC, id LIMIT 1`).get(t, t);
+        ORDER BY (state='review') DESC, priority DESC, id LIMIT 1`).get(t, t);
     if (!row) return null;
     const state = row.state === 'retry_later' ? (row.detail?.startsWith('resume:') ? row.detail.slice(7) : 'new') : row.state;
     const res = this.q(`UPDATE jobs SET lease_until=?, heartbeat_at=?, state=?, updated_at=? WHERE id=? AND
@@ -195,7 +196,10 @@ export class Queue {
 
   claimRenderTask(worker, leaseMs) {
     const t = now();
-    const row = this.q(`SELECT * FROM render_tasks WHERE state='queued' ORDER BY id LIMIT 1`).get();
+    // A temporary desktop worker can finish a specific backlog without taking future albums.
+    const ceiling = worker.startsWith('astra-') ? config.desktopLastJob : null;
+    const row = this.q(`SELECT * FROM render_tasks WHERE state='queued'
+      AND (? IS NULL OR job_id <= ?) ORDER BY id LIMIT 1`).get(ceiling ?? null, ceiling ?? null);
     if (!row) return null;
     const res = this.q(`UPDATE render_tasks SET state='claimed', worker=?, claimed_at=?, lease_until=?, updated_at=?
         WHERE id=? AND state='queued'`).run(worker, t, t + leaseMs, t, row.id);

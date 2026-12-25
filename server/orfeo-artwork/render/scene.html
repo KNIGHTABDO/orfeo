@@ -20,6 +20,7 @@ let grainImg = null, grainU32 = null;         // pre-allocated ImageData for gra
 let causticsImg = null, causticsU32 = null, causticsDist = null; // precomputed caustics buffers
 let back, scratch, maskC, snap, tiny, feat;   // work canvases
 let STAGE = null;             // the tall stage plate, when this canvas is tall and the scene has one
+let WIDE = null;              // without a plate: the still cover extended up and down to fill the tall frame
 
 function canvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
 function loadImage(src) {
@@ -40,18 +41,44 @@ function seek(v, t) {
 
 /** Where the square cover sits on a canvas: scaled to cover it, zoomed by z, shifted by dx/dy (fractions). */
 function coverRect(W, H, z = 1, dx = 0, dy = 0) {
-  // With a stage the tall frame is a composition: the cover sits full width in it, the plate fills around it.
-  const s = (STAGE ? W : Math.max(W, H)) * z;
+  // The tall frame is a composition: the cover sits full width in it, the plate (or its own extension) fills around it.
+  const s = (STAGE || WIDE ? W : Math.max(W, H)) * z;
   return { x: (W - s) / 2 + dx * W, y: (H - s) / 2 + dy * H, w: s, h: s };
+}
+/** Code layers write both `const r = h.rect()` and `const [x, y, w, h] = h.rect()`; serve both. */
+function iterRect(r) {
+  r[Symbol.iterator] = function* () { yield r.x; yield r.y; yield r.w; yield r.h; };
+  return r;
 }
 /** Draws media so its cover part (align = source rect in fractions, default all of it) lands on the cover rect. */
 function cover(ctx, el, z = 1, dx = 0, dy = 0, align = null) {
   const W = ctx.canvas.width, H = ctx.canvas.height, r = coverRect(W, H, z, dx, dy);
+  if (WIDE && el === media.get('__cover')) { el = WIDE.el; align = WIDE.align; }
   const w = el.videoWidth || el.naturalWidth || el.width, h = el.videoHeight || el.naturalHeight || el.height;
   const a = align || { x: 0, y: 0, w: 1, h: 1 };
   // Scale so the aligned part fills r; the rest of the media (outpainted margins) fills the tall frame's sides.
   const sx = r.w / (a.w * w), sy = r.h / (a.h * h);
   ctx.drawImage(el, r.x - a.x * w * sx, r.y - a.y * h * sy, w * sx, h * sy);
+}
+/** The cover with its world continued above and below: a mirrored, blurred, slightly darker copy that meets the
+ *  picture's own edge colours, so nothing is cut off and no seam shows. Taller than the frame, to leave room to drift. */
+function extend(el, W, H) {
+  const full = Math.ceil(H * 1.08), y = Math.round((full - W) / 2), c = canvas(W, full), x = c.getContext('2d');
+  const m = canvas(W, full), q = m.getContext('2d');
+  q.drawImage(el, 0, y, W, W);
+  for (const edge of [y, y + W]) { q.save(); q.beginPath(); q.rect(0, edge === y ? 0 : edge, W, y + 1); q.clip();
+    q.translate(0, 2 * edge); q.scale(1, -1); q.drawImage(el, 0, y, W, W); q.restore(); }
+  // Drawn a little oversize first, so the blur has no transparent rim at the frame's border.
+  const b = W * 0.028;
+  x.drawImage(m, 0, 0); x.filter = `blur(${b}px)`; x.drawImage(m, -2 * b, -2 * b, W + 4 * b, full + 4 * b); x.drawImage(m, 0, 0); x.filter = 'none';
+  for (const [from, to] of [[y, 0], [y + W, full]]) { const g = x.createLinearGradient(0, from, 0, to);
+    g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,0.22)'); x.fillStyle = g; x.fillRect(0, Math.min(from, to), W, Math.abs(to - from)); }
+  // The sharp picture on top, melting into the extension over its outermost 3%.
+  q.globalCompositeOperation = 'copy'; q.drawImage(el, 0, y, W, W); q.globalCompositeOperation = 'destination-in';
+  const g = q.createLinearGradient(0, y, 0, y + W);
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(0.03, '#000'); g.addColorStop(0.97, '#000'); g.addColorStop(1, 'rgba(0,0,0,0)');
+  q.fillStyle = g; q.fillRect(0, 0, W, full); x.drawImage(m, 0, 0);
+  return { el: c, align: { x: 0, y: y / full, w: 1, h: W / full } };
 }
 /** A cover-space point/size to canvas pixels. */
 function P(ctx, x, y) { const r = coverRect(ctx.canvas.width, ctx.canvas.height, S.zoom); return [r.x + x * r.w, r.y + y * r.h, r.w]; }
@@ -594,7 +621,7 @@ const EFFECTS = {
     const W = ctx.canvas.width, H = ctx.canvas.height;
     fn(ctx, t, W, H, S.loop, l.params || {}, rng, {
       TAU, under, cover: (z = 1, dx = 0, dy = 0) => cover(ctx, media.get('__cover'), S.zoom * z, dx, dy),
-      at: (x, y) => P(ctx, x, y), rect: () => coverRect(W, H, S.zoom), hexA, beat: (bpm) => (t * bpm / 60) % 1,
+      at: (x, y) => P(ctx, x, y), rect: () => iterRect(coverRect(W, H, S.zoom)), hexA, beat: (bpm) => (t * bpm / 60) % 1,
     });
   },
 };
@@ -651,13 +678,13 @@ async function drawLayer(ctx, t, l) {
   const el = media.get(l.id);
   if (l.type === 'video') {
     await seek(el, t % el.duration);
-    if (STAGE && !fills(ctx, el, S.zoom, 0, l.align)) feathered(ctx, S.zoom, 0, (c) => cover(c, el, S.zoom, 0, 0, l.align));
+    if ((STAGE || WIDE) && !fills(ctx, el, S.zoom, 0, l.align)) feathered(ctx, S.zoom, 0, (c) => cover(c, el, S.zoom, 0, 0, l.align));
     else cover(ctx, el, S.zoom, 0, 0, l.align);
   } else if (l.type === 'image') {
     const p = TAU * t / S.loop, drift = l.stage ? 0.008 : l.kind === 'cutout' ? 0.012 : 0.004;
     const z = S.zoom * (l.kind === 'cutout' ? 1 : 1.03), dx = drift * Math.sin(p), dy = drift * 0.6 * Math.cos(p);
     if (l.stage && !fills(ctx, el, z, dy, l.align)) cover(ctx, el, Math.max(W0(ctx), z * 1.05), dx, dy);   // a plate too short to fill: stretch, never leave bars
-    else if (STAGE && !l.stage && l.kind !== 'cutout' && !fills(ctx, el, z, dy, l.align)) feathered(ctx, z, dy, (c) => cover(c, el, z, dx, dy, l.align));
+    else if ((STAGE || WIDE) && !l.stage && l.kind !== 'cutout' && !fills(ctx, el, z, dy, l.align)) feathered(ctx, z, dy, (c) => cover(c, el, z, dx, dy, l.align));
     else cover(ctx, el, z, dx, dy, l.align);
   } else if (l.type === 'code') (EFFECTS[l.effect] || (() => {}))(ctx, t, l);
 }
@@ -711,8 +738,9 @@ window.__load = async (scene) => {
   causticsDist = new Float32Array(tw * th);
   for (let y = 0; y < th; y++) for (let x = 0; x < tw; x++) causticsDist[y * tw + x] = Math.hypot(x - tw / 2, y - th / 3);
   maskCache.clear(); vignetteCache.clear();
-  media.clear(); custom.clear();
+  media.clear(); custom.clear(); STAGE = WIDE = null;
   media.set('__cover', await loadImage(S.cover));
+  if (S.height > S.width * 1.05 && !S.layers.some((l) => l.stage && l.type === 'image')) WIDE = extend(media.get('__cover'), S.width, S.height);
   const errors = [];
   for (const l of S.layers) {
     if (l.type === 'video') media.set(l.id, await loadVideo(l.src));

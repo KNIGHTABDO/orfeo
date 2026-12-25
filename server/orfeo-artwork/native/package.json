@@ -1,0 +1,20 @@
+{
+  "name": "orfeo-native",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "koffi": "^3.5.1",
+    "playwright-core": "^1.66.1"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test.mjs",
+    "bench": "node bench.mjs",
+    "compare": "node compare.mjs",
+    "verify": "node verify.mjs"
+  }
+}

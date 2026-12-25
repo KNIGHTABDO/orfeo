@@ -242,7 +242,7 @@ export async function critique(dir, cover, facts, plan, { signal, passScore = 7,
         verdict = json(await turnFn(PROMPT(facts, plan, m, logText(conceptLog, facts.id, 20)), { files, signal }));
       } finally { fs.rmSync(tmp, { recursive: true, force: true }); }
     } catch (e) {
-      if (signal?.aborted) throw e;
+      if (signal?.aborted || e.aiLimitMs) throw e;
       log.warn('agy critic failed; the numbers decide', e.message);
       verdict = { score: hard.length ? 3 : passScore, problems: [], fix: '', note: `critic unavailable: ${e.message.slice(0, 120)}` };
     }

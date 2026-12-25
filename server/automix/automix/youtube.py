@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -57,6 +58,7 @@ class YouTube:
         self.update_lock = threading.Lock()
         self.last_update = 0.0
         self.clients: dict | None = None
+        self.denied_until: dict[str, tuple[int, float]] = {}
         self.fetching: dict[str, threading.Event] = {}
         self.imports: dict[str, dict] = {}
         self.import_started: dict[str, float] = {}  # kept out of the job dicts so the status JSON is unchanged
@@ -131,17 +133,46 @@ class YouTube:
 
     # MARK: Audio fallback
 
-    def audio_path(self, video_id: str) -> str:
+    def _studio_audio(self, video_id: str, args: list[str]) -> subprocess.CompletedProcess:
+        # The Studio session is for admin playback only. Never let yt-dlp rewrite the original.
+        source = os.environ.get("AUTOMIX_YT_SESSION")
+        if not source or not os.path.isfile(source):
+            return self._run(args, timeout=90)
+        version = os.stat(source).st_mtime_ns
+        with self.lock:
+            previous, until = self.denied_until.get(video_id, (0, 0))
+            if previous == version and until > time.monotonic():
+                raise RuntimeError("YouTube requires a new Studio session.")
+        with tempfile.TemporaryDirectory() as folder:
+            private = shutil.copyfile(source, os.path.join(folder, "session.txt"))
+            cmd = [sys.executable, "-m", "yt_dlp", "--cookies", private, "--no-progress",
+                   "--no-warnings", "--js-runtimes", "deno", "--remote-components", "ejs:github",
+                   "--socket-timeout", "10", "--retries", "1", "--extractor-retries", "1"]
+            if provider := os.environ.get("AUTOMIX_YT_PROVIDER"):
+                cmd.extend(["--extractor-args", "youtubepot-bgutilhttp:base_url=" + provider])
+            result = subprocess.run(cmd + args, capture_output=True, text=True, timeout=90)
+        if result.returncode and "sign in" in result.stderr.lower():
+            with self.lock:
+                now = time.monotonic()
+                self.denied_until = {k: v for k, v in self.denied_until.items() if v[1] > now}
+                self.denied_until[video_id] = (version, now + 120)
+            raise RuntimeError("YouTube requires a new Studio session.")
+        return result
+
+    def audio_path(self, video_id: str, *, admin: bool = False, local: str | None = None) -> str:
         """Downloads (once) and returns the m4a for `video_id`; concurrent requests share one download."""
-        path = os.path.join(CACHE, f"{video_id}.m4a")
+        if not VIDEO_ID.fullmatch(video_id):
+            raise ValueError("invalid video id")
+        key = f"studio-{video_id}" if admin else video_id
+        path = os.path.join(CACHE, f"{key}.m4a")
         with self.lock:
             if os.path.exists(path):
                 os.utime(path)
                 return path
-            event = self.fetching.get(video_id)
+            event = self.fetching.get(key)
             owner = event is None
             if owner:
-                event = self.fetching[video_id] = threading.Event()
+                event = self.fetching[key] = threading.Event()
         if not owner:
             event.wait(300)
             if os.path.exists(path):
@@ -149,20 +180,26 @@ class YouTube:
             raise RuntimeError("download failed")
         try:
             # The final MP4 layout can change during remuxing. Publish it atomically before serving ranges.
-            template = os.path.join(CACHE, f"{video_id}.part.%(ext)s")
-            tmp = os.path.join(CACHE, f"{video_id}.part.m4a")
-            result = self._run(["-f", "140/139/bestaudio[ext=m4a]/bestaudio[ext=webm][acodec=opus]",
-                                "--no-playlist", "--extract-audio", "--audio-format", "m4a", "-o", template,
-                                f"https://music.youtube.com/watch?v={video_id}"], timeout=300)
+            template = os.path.join(CACHE, f"{key}.part.%(ext)s")
+            tmp = os.path.join(CACHE, f"{key}.part.m4a")
+            if admin and local:
+                result = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-i", local,
+                                         "-map", "0:a:0", "-vn", "-c:a", "aac", "-b:a", "160k",
+                                         "-movflags", "+faststart", tmp], capture_output=True, text=True, timeout=90)
+            else:
+                args = ["-f", "140/139/bestaudio[ext=m4a]/bestaudio[ext=webm][acodec=opus]",
+                        "--no-playlist", "--extract-audio", "--audio-format", "m4a", "-o", template,
+                        "--force-overwrites", "--no-continue", f"https://music.youtube.com/watch?v={video_id}"]
+                result = self._studio_audio(video_id, args) if admin else self._run(args, timeout=90)
             if result.returncode != 0 or not os.path.exists(tmp) or os.path.getsize(tmp) == 0:
-                raise RuntimeError(result.stderr.strip()[-300:] or "yt-dlp failed")
+                raise RuntimeError("YouTube audio is unavailable.")
             with self.lock:
                 os.replace(tmp, path)
                 self._trim_cache()
             return path
         finally:
             with self.lock:
-                self.fetching.pop(video_id, None)
+                self.fetching.pop(key, None)
             event.set()
 
     def _trim_cache(self):

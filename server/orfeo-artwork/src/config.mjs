@@ -69,8 +69,12 @@ const DEFAULTS = {
   agy: path.join(HOME, '.local/bin/agy'),
   agyModel: 'gemini-helium-medium',
   agyTimeoutMinutes: 10,
+  // Claude Code stands in while agy is out of quota or signed out; empty = no fallback.
+  claude: path.join(HOME, '.local/bin/claude'),
+  claudeModel: 'claude-sonnet-5-5',
+  claudeEffort: 'medium',
   director: true,                // Knight writes every plan himself (false = template plan / wait for the brain)
-  critic: true,                  // Knight watches each render and sends it back if it is slop
+  critic: false,                 // One render per version. Enable only for automatic AI review and revisions.
   criticPassScore: 7,            // 0-10; below this the render is retried (at most MAX_ATTEMPTS tries)
   extraAlbumsDir: path.join(HOME, '.config/orfeo-artwork/albums'),  // <id>/album.json + cover.jpg, for albums not in Navidrome
 };

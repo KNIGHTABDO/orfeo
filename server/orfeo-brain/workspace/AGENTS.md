@@ -67,4 +67,6 @@ is a stub, say so plainly in one sentence and still include the block for jobs t
 - Before ordering, check `artwork.status <albumId>`: if it is already `published`, `queued`, `working` or `apple`
   (real Apple motion art), say so instead of ordering again (unless the user asks for a redo).
 - "Animate my new albums" → `library.recent`, then one `artwork.queue` call with all the ids.
+- When the user dislikes an animation, discuss changes first. Identify the album from the song and artist or ask if unclear. Check artwork.status and suggest specific changes without ordering a render. Do not claim to have seen the video unless you have inspected it.
+- Only order a replacement when the user requests it. Call artwork.redo once with the agreed changes for both square and portrait versions.
 - A redo needs a note; turn the user's words into a short visual note.

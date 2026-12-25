@@ -28,6 +28,9 @@ _batch_lock = threading.Lock()
 _batch_running = False
 _stop_event = threading.Event()
 
+NODE_RETRY_DELAY = 300.0
+NODE_MAX_TRIES = 8
+
 
 def _norm(s: str | None) -> str:
     return _NORM_RE.sub(" ", (s or "").lower()).strip()
@@ -198,20 +201,35 @@ def _run_batch(limit: int = 0):
     global _batch_running
     processed = 0
     consecutive_bot_errors = 0
+    node_tries: dict[str, int] = defaultdict(int)
+    retry_at: dict[str, float] = {}
     try:
         while not _stop_event.is_set():
             if limit and processed >= limit:
                 break
             conn = get_db()
-            row = conn.execute(
-                "SELECT * FROM recovery_items WHERE status = 'pending' ORDER BY tier ASC, artist ASC, title ASC LIMIT 1"
-            ).fetchone()
-            if not row:
+            pending = conn.execute(
+                "SELECT * FROM recovery_items WHERE status = 'pending' ORDER BY tier ASC, artist ASC, title ASC"
+            ).fetchall()
+            if not pending:
                 break
+            row = next((r for r in pending if retry_at.get(r["song_id"], 0.0) <= time.time()), None)
+            if row is None:
+                _stop_event.wait(10)
+                continue
             item = dict(row)
             try:
                 _recover_one(item)
                 consecutive_bot_errors = 0
+            except media_enrich.MediaNodeUnreachable as exc:
+                sid = item["song_id"]
+                node_tries[sid] += 1
+                retry_at[sid] = time.time() + NODE_RETRY_DELAY
+                with conn:
+                    conn.execute(
+                        "UPDATE recovery_items SET status = ?, error = ?, updated_at = ? WHERE song_id = ?",
+                        ("failed" if node_tries[sid] >= NODE_MAX_TRIES else "pending", str(exc), now_ts(), sid),
+                    )
             except Exception as exc:
                 msg = str(exc)[:600]
                 with conn:
@@ -237,6 +255,9 @@ def _run_batch(limit: int = 0):
             pass
     finally:
         with _batch_lock:
+            conn = get_db()
+            with conn:
+                conn.execute("DELETE FROM kv WHERE key = 'recovery_active'")
             _batch_running = False
             _stop_event.clear()
 
@@ -299,10 +320,21 @@ def start_batch(body: StartBody):
     with _batch_lock:
         if _batch_running:
             return {"ok": True, "already_running": True}
+        # No batch is running, so any 'downloading' row was orphaned by a restart.
+        with conn:
+            conn.execute("UPDATE recovery_items SET status = 'pending' WHERE status = 'downloading'")
+            if not body.limit:
+                conn.execute("INSERT OR REPLACE INTO kv (key, value) VALUES ('recovery_active', '1')")
         _stop_event.clear()
         _batch_running = True
         threading.Thread(target=_run_batch, args=(body.limit,), name="recovery-worker", daemon=True).start()
     return {"ok": True, "started": True}
+
+
+def resume_after_restart() -> None:
+    """A full batch that was running when the container stopped carries on by itself."""
+    if get_db().execute("SELECT 1 FROM kv WHERE key = 'recovery_active'").fetchone():
+        start_batch(StartBody())
 
 
 @router.post("/pause")

@@ -59,7 +59,7 @@ export async function planFor(facts, coverRef, colors = [], note = null,
       dlog.info(`plan for ${facts.name}: ${plan.concept || plan.idea}`);
       return plan;
     } catch (e) {
-      if (signal?.aborted) throw e;
+      if (signal?.aborted || e.aiLimitMs) throw e;
       lastErr = e;
       dlog.warn(`plan refused (${attempt + 1}/2)`, e.message);
       prompt = `${parts.join('\n\n')}\n\nYour last answer was refused: ${String(e.message).slice(0, 400)}\nFix it and reply with only the JSON.`;

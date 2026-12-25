@@ -16,6 +16,7 @@ app = FastAPI(title="Orfeo Studio", docs_url=None, redoc_url=None, openapi_url=N
 def on_startup():
     init_db()
     backups.start_scheduler()
+    recovery.resume_after_restart()
 
 
 @app.get("/api/health")

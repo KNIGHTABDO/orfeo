@@ -1,0 +1,11 @@
+[Unit]
+Description=Render one queued Orfeo album
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/orfeo-render/oracle.py
+TimeoutStartSec=19min
+Nice=15
+IOSchedulingClass=idle

@@ -135,6 +135,7 @@ export class Worker {
 
   fail(job, e, signal) {
     const cur = this.q.jobById(job.id);
+    if (e?.aiLimitMs && !signal.aborted) e = new Later('waiting for the AI limit to reset', Math.ceil(e.aiLimitMs / 60_000), ACTIVE_STEP(cur.state));
     if (e instanceof Later) {
       this.q.setState(job.id, 'retry_later', { detail: `resume:${e.resume}`, retry_at: Date.now() + e.minutes * 60_000 });
       this.q.progress(job.id, e.message, cur.progress);
@@ -195,7 +196,7 @@ export class Worker {
         this.q.event(job.id, 'info', `Knight's plan: ${plan.idea}`);
         return 'layers';
       } catch (e) {
-        if (signal?.aborted) throw e;
+        if (signal?.aborted || e.aiLimitMs) throw e;
         this.q.event(job.id, 'warn', `Knight could not plan (${String(e.message).slice(0, 160)}); using the built-in plan`);
       }
     }
@@ -376,7 +377,8 @@ export class Worker {
         this.q.setState(job.id, 'layers', { progress: 0.1, step: 'layers' });
         return 'layers';
       } catch (e) {
-        if (signal?.aborted) throw e;
+        if (e.aiLimitMs) fs.rmSync(tryDir, { recursive: true, force: true });   // judged again later: don't count it twice
+        if (signal?.aborted || e.aiLimitMs) throw e;
         this.q.event(job.id, 'warn', `${rethink ? 'rethink' : 'revision'} failed (${String(e.message).slice(0, 160)}); keeping the best try`);
       }
     }

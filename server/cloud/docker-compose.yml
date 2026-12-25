@@ -26,6 +26,7 @@ services:
       - orfeo-net
 
   navidrome:
+    cpu_shares: 4096
     image: deluan/navidrome:latest
     container_name: navidrome
     restart: unless-stopped
@@ -63,6 +64,7 @@ services:
       - orfeo-net
 
   orfeo-automix:
+    cpu_shares: 256
     build:
       context: ../..
       dockerfile: server/cloud/docker/automix.Dockerfile
@@ -89,6 +91,7 @@ services:
       - orfeo-net
 
   orfeo-artwork:
+    cpu_shares: 512
     build:
       context: ../..
       dockerfile: server/cloud/docker/artwork.Dockerfile
@@ -107,11 +110,14 @@ services:
       ORFEO_ARTWORK_DATA_DIR: /data/artwork
       ORFEO_ARTWORK_CONFIG_DIR: /config/artwork
       ORFEO_ARTWORK_PAUSE_ON_BATTERY: "false"
-      ORFEO_ARTWORK_AUTOSCAN: "false"
+      ORFEO_ARTWORK_AUTOSCAN: "true"
+      ORFEO_ARTWORK_COLAB_AUTO: "false"
+      ORFEO_ARTWORK_CRITIC: "false"
       ORFEO_ARTWORK_RENDERER: colab
       ORFEO_ARTWORK_PUBLIC_URL: https://${MUSIC_DOMAIN}/artwork/v1
       ORFEO_ARTWORK_AGY: /usr/local/bin/agy
       ORFEO_ARTWORK_AGY_MODEL: gemini-helium-medium
+      ORFEO_ARTWORK_CLAUDE: /home/ubuntu/.local/bin/claude
       HOME: /home/ubuntu
     volumes:
       - /srv/orfeo/music:/music
@@ -120,6 +126,10 @@ services:
       - /srv/orfeo/config/artwork:/config/artwork
       - /home/ubuntu/.local/bin/agy:/usr/local/bin/agy:ro
       - /home/ubuntu/.gemini:/home/ubuntu/.gemini
+      - /home/ubuntu/.claude:/home/ubuntu/.claude
+      - /home/ubuntu/.claude.json:/home/ubuntu/.claude.json:ro
+      - /home/ubuntu/.local/bin:/home/ubuntu/.local/bin:ro
+      - /home/ubuntu/.local/share/claude:/home/ubuntu/.local/share/claude:ro
     depends_on:
       - navidrome
     networks:

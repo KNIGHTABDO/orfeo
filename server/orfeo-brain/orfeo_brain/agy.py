@@ -3,6 +3,7 @@ import collections
 import json
 import os
 import queue
+import re
 import signal
 import subprocess
 import threading
@@ -17,6 +18,8 @@ HARD_LIMIT = int(os.environ.get("ORFEO_AGY_HARD_SECONDS", "1200"))
 class Turn:
     """One agy process. `emit(event_dict)` gets every mapped event; `run()` returns the final dict."""
 
+    name = "agy"
+
     def __init__(self, prompt, workspace, conversation_id, emit, tools_dir):
         self.prompt = prompt
         self.workspace = workspace
@@ -26,6 +29,8 @@ class Turn:
         self.proc = None
         self.cancelled = False
         self.text = ""
+        self.conv = conversation_id
+        self.result = None
         self._last_kind = None
         self._tools = {}  # step_index -> started?
 
@@ -57,6 +62,9 @@ class Turn:
         """Returns {"ok", "conversation_id", "output", "error", "saw_result"}."""
         env = dict(os.environ)
         env["PATH"] = self.tools_dir + os.pathsep + env.get("PATH", "")
+        # agy reads its saved sign-in file only in an SSH session; elsewhere it wants a desktop keyring, which a server
+        # service does not have, and every turn fails with "authentication failed".
+        env.setdefault("SSH_CONNECTION", "127.0.0.1 0 127.0.0.1 22")
         self.proc = subprocess.Popen(self.cmd(), cwd=self.workspace, env=env, stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                      start_new_session=True)
@@ -73,10 +81,9 @@ class Turn:
                 err_tail.append(line)
 
         threading.Thread(target=pump_out, daemon=True).start()
-        threading.Thread(target=pump_err, daemon=True).start()
+        err_pump = threading.Thread(target=pump_err, daemon=True)
+        err_pump.start()
         started = last = time.monotonic()
-        result = None
-        conv = self.conversation_id
         while True:
             try:
                 line = lines.get(timeout=0.5)
@@ -85,7 +92,7 @@ class Turn:
                 if self.cancelled or t - last > IDLE_LIMIT or t - started > HARD_LIMIT:
                     self._kill()
                     err = "cancelled" if self.cancelled else "Knight took too long and was stopped."
-                    return self._done(False, conv, err, err_tail, started=started)
+                    return self._done(False, err, started=started)
                 continue
             if line is None:
                 break
@@ -94,29 +101,35 @@ class Turn:
                 ev = json.loads(line)
             except ValueError:
                 continue
-            kind = ev.get("event")
-            if kind == "init":
-                conv = ev.get("conversation_id") or conv
-            elif kind == "step_update":
-                self._step(ev.get("step_update") or {})
-            elif kind == "result":
-                result = ev.get("result") or {}
-                conv = result.get("conversation_id") or conv
+            if isinstance(ev, dict):
+                self.handle(ev)
         self.proc.wait()
+        err_pump.join(timeout=2)
         duration_ms = int((time.monotonic() - started) * 1000)
         if self.cancelled:
-            return self._done(False, conv, "cancelled", err_tail, started=started)
+            return self._done(False, "cancelled", started=started)
+        result = self.result
         if result and str(result.get("status", "")).upper() == "SUCCESS":
             out = self.text.strip() or (result.get("response") or "").strip()
-            return {"ok": True, "conversation_id": conv, "output": out, "error": None,
+            return {"ok": True, "conversation_id": self.conv, "output": out, "error": None,
                     "saw_result": True, "duration_ms": duration_ms}
         msg = (result or {}).get("error") or (result or {}).get("response") or "".join(list(err_tail)[-5:]).strip()
-        return self._done(False, conv, msg or f"agy exited with code {self.proc.returncode}", err_tail,
+        return self._done(False, msg or f"{self.name} exited with code {self.proc.returncode}",
                           saw_result=bool(result), started=started)
 
-    def _done(self, ok, conv, error, err_tail, saw_result=False, started=None):
+    def handle(self, ev):
+        kind = ev.get("event")
+        if kind == "init":
+            self.conv = ev.get("conversation_id") or self.conv
+        elif kind == "step_update":
+            self._step(ev.get("step_update") or {})
+        elif kind == "result":
+            self.result = ev.get("result") or {}
+            self.conv = self.result.get("conversation_id") or self.conv
+
+    def _done(self, ok, error, saw_result=False, started=None):
         duration_ms = int((time.monotonic() - started) * 1000) if started is not None else 0
-        return {"ok": ok, "conversation_id": conv, "output": self.text.strip(), "error": error,
+        return {"ok": ok, "conversation_id": self.conv, "output": self.text.strip(), "error": error,
                 "saw_result": saw_result, "duration_ms": duration_ms}
 
     def _step(self, s):
@@ -160,3 +173,23 @@ def tool_view(name, params):
     args = {k: v for k, v in params.items() if isinstance(v, (str, int, float, bool))}
     preview = next((str(v) for v in args.values() if isinstance(v, str)), "")
     return name, args, preview[:200]
+
+
+_BLOCKED = re.compile(r"RESOURCE_EXHAUSTED|\b429\b|quota|rate.?limit|(?:usage|session|weekly|\bhour) limit|hit your (?:\w+ )?limit|authentication|"
+                      r"not logged in|/login|credentials|could not start", re.I)
+_RESET = re.compile(r"resets? in ((?:\d+[dhms]\s*)+)", re.I)
+MAX_PAUSE = 3600.0
+
+
+def blocked_for(error):
+    """Seconds to stop using a driver after this error, or None when the error isn't about quota or sign-in.
+
+    Capped at an hour: a blocked agy refuses within seconds, so checking again is cheap and catches an early reset.
+    """
+    if not _BLOCKED.search(error or ""):
+        return None
+    m = _RESET.search(error)
+    if not m:
+        return 600.0
+    unit = {"d": 86400, "h": 3600, "m": 60, "s": 1}
+    return min(MAX_PAUSE, float(sum(int(n) * unit[u.lower()] for n, u in re.findall(r"(\d+)([dhms])", m.group(1), re.I))))

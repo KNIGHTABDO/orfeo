@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .runs import TERMINAL, Store
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 HOME = os.environ.get("ORFEO_BRAIN_HOME", os.path.expanduser("~/orfeo-brain"))
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 

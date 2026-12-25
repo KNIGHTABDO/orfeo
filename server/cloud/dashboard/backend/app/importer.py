@@ -96,7 +96,7 @@ def _process_job(job: dict) -> None:
             meta_artist = best["uploader"]
         duration = best.get("duration") or None
     else:
-        proc = subprocess.run(
+        proc = media_enrich.run_ytdlp(
             media_enrich.ytdlp_base_args() + ["--dump-single-json", "--no-playlist", source],
             capture_output=True,
             text=True,

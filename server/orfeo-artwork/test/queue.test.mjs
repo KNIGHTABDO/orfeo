@@ -6,6 +6,31 @@ const { Queue } = await import('../src/db.mjs');
 
 const q = new Queue(path.join(TMP, 'q.db'));
 
+test('a temporary desktop skips later jobs while Oracle can claim them', async () => {
+  const { config } = await import('../src/config.mjs');
+  const batch = new Queue(path.join(TMP, 'desktop.db'));
+  const old = batch.enqueue({ albumId: 'old' });
+  const fresh = batch.enqueue({ albumId: 'fresh' });
+  const previous = config.desktopLastJob;
+  try {
+    config.desktopLastJob = old.id;
+    batch.openRenderTask(fresh.id, {});
+    batch.openRenderTask(old.id, {});
+    assert.equal(batch.claimRenderTask('astra-pc', 60000).job_id, old.id);
+    assert.equal(batch.claimRenderTask('astra-pc', 60000), null);
+    assert.equal(batch.claimRenderTask('oracle-arm', 60000).job_id, fresh.id);
+  } finally { config.desktopLastJob = previous; }
+});
+
+test('finished renders get their checks before more planning work', () => {
+  const batch = new Queue(path.join(TMP, 'batch.db'));
+  const done = batch.enqueue({ albumId: 'ready', priority: 0 });
+  batch.setState(done.id, 'review');
+  const fresh = batch.enqueue({ albumId: 'new', priority: 5 });
+  assert.equal(batch.claim(60000).id, done.id);
+  assert.equal(batch.claim(60000).id, fresh.id);
+});
+
 test('enqueue is idempotent and raises priority', () => {
   const a = q.enqueue({ albumId: 'A', album: 'One', priority: 0, source: 'scan' });
   const b = q.enqueue({ albumId: 'A', priority: 5 });

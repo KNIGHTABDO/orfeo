@@ -6,11 +6,12 @@ import collections
 import json
 import os
 import sqlite3
+import sys
 import threading
 import time
 import uuid
 
-from . import agy, fastpath
+from . import agy, claude, fastpath
 
 TERMINAL = ("completed", "failed", "cancelled")
 MAX_PARALLEL = int(os.environ.get("ORFEO_BRAIN_MAX_PARALLEL", "6"))
@@ -59,10 +60,12 @@ class Store:
         self.lock = threading.Lock()
         self.session_locks = {}
         self.slots = threading.Semaphore(MAX_PARALLEL)
+        self.agy_paused_until = 0.0
         self.metrics = {
             "total_runs": 0,
             "fastpath_runs": 0,
             "agy_runs": 0,
+            "claude_runs": 0,
             "failed_runs": 0,
             "recent_ms": collections.deque(maxlen=100),
         }
@@ -73,6 +76,10 @@ class Store:
                        " updated real)")
             db.execute("create table if not exists runs(id text primary key, session_id text, status text,"
                        " output text, error text, created real, events text)")
+            # What was said, and by which driver, so the other one can catch up when it takes over.
+            db.execute("create table if not exists turns(id integer primary key autoincrement, session_id text,"
+                       " driver text, prompt text, output text, created real)")
+            db.execute("create index if not exists turns_session on turns(session_id, id)")
             # A run that was live when the service stopped can't finish any more.
             db.execute("update runs set status='failed', error='the brain restarted during this run'"
                        " where status not in ('completed','failed','cancelled')")
@@ -90,12 +97,15 @@ class Store:
                 "total_runs": self.metrics["total_runs"],
                 "fastpath_runs": self.metrics["fastpath_runs"],
                 "agy_runs": self.metrics["agy_runs"],
+                "claude_runs": self.metrics["claude_runs"],
+                "agy_paused_s": max(0, round(self.agy_paused_until - time.time())),
+                "claude_available": claude.available(),
                 "failed_runs": self.metrics["failed_runs"],
                 "avg_ms": round(sum(recent) / len(recent), 1) if recent else 0.0,
             }
         return out
 
-    # sessions: the app's session_id -> agy conversation id
+    # sessions: the app's session_id -> agy conversation id ("claude:<session_id>" -> Claude Code's)
     def conversation(self, session_id):
         with self._db() as db:
             r = db.execute("select conversation_id from sessions where session_id=?", (session_id,)).fetchone()
@@ -106,6 +116,20 @@ class Store:
             db.execute("insert into sessions values(?,?,?) on conflict(session_id) do update set"
                        " conversation_id=excluded.conversation_id, updated=excluded.updated",
                        (session_id, conv, time.time()))
+
+    def missed_turns(self, session_id, driver):
+        """The latest turns of this chat that the other driver answered since `driver` last did."""
+        with self._db() as db:
+            rows = db.execute(
+                "select prompt, output from turns where session_id=? and id > coalesce((select max(id) from turns"
+                " where session_id=? and driver=?), 0) order by id desc limit 8",
+                (session_id, session_id, driver)).fetchall()
+        return rows[::-1]
+
+    def save_turn(self, session_id, driver, prompt, output):
+        with self._db() as db:
+            db.execute("insert into turns(session_id, driver, prompt, output, created) values(?,?,?,?,?)",
+                       (session_id, driver, prompt[:4000], output[:4000], time.time()))
 
     def save(self, run):
         with self._db() as db:
@@ -158,19 +182,51 @@ class Store:
                 if fp["ok"]:
                     return self._end(run, "completed", fp["output"])
                 return self._end(run, "failed", fp["output"], fp["error"])
-            conv = self.conversation(run.session_id)
-            res = self._turn(run, conv)
-            # A stale conversation id (agy lost it) fails fast with no text: retry once as a new conversation.
-            if conv and not res["ok"] and not res["output"] and not res["saw_result"] and not run.stop_requested:
-                res = self._turn(run, None)
+            res = self._answer(run)
             self._record(res)
-            if res.get("conversation_id"):
-                self.set_conversation(run.session_id, res["conversation_id"])
             if run.stop_requested:
                 return self._end(run, "cancelled", res["output"], "stopped")
             if res["ok"]:
                 return self._end(run, "completed", res["output"])
             self._end(run, "failed", res["output"], res["error"])
+
+    def _answer(self, run):
+        """agy answers; when it is out of quota or signed out, Claude Code takes the turn instead."""
+        agy_error = None
+        if time.time() >= self.agy_paused_until or not claude.available():
+            res = self._drive(run, agy.Turn, run.session_id, run.prompt)
+            pause = None if res["ok"] or run.stop_requested else agy.blocked_for(res["error"])
+            if pause is None or not claude.available():
+                return res
+            self.agy_paused_until = time.time() + pause
+            agy_error = res["error"]
+            print(f"agy unavailable, Claude takes over for {pause:.0f} s: {agy_error[:300]}", file=sys.stderr, flush=True)
+        prompt = run.prompt
+        started = [e["preview"] for e in run.events if e.get("event") == "tool.started" and e.get("preview")]
+        if started:
+            prompt += ("\n\n(Another assistant began this request and was cut off. It already ran these commands, so check"
+                       " what they did before repeating any:\n" + "\n".join(started[-10:]) + ")")
+        res = self._drive(run, claude.Turn, "claude:" + run.session_id, prompt)
+        if not res["ok"] and not run.stop_requested and agy.blocked_for(res["error"]) is not None:
+            print(f"Claude unavailable too: {res['error'][:300]}", file=sys.stderr, flush=True)
+            res["error"] = "Knight's Gemini and Claude accounts are both unavailable right now (limit or sign-in). Try again later."
+        return res
+
+    def _drive(self, run, driver, key, prompt):
+        missed = self.missed_turns(run.session_id, driver.name)
+        conv = self.conversation(key)
+        res = self._turn(run, driver, conv, with_history(prompt, missed))
+        # A stale conversation id (the CLI lost it) fails fast with no text: retry once as a new conversation.
+        if (conv and not res["ok"] and not res["output"] and not run.stop_requested
+                and (not res["saw_result"] or "No conversation found" in (res["error"] or ""))
+                and agy.blocked_for(res["error"]) is None):
+            res = self._turn(run, driver, None, with_history(prompt, missed))
+        res["driver"] = driver.name
+        if res["ok"]:
+            self.save_turn(run.session_id, driver.name, run.prompt, res["output"])
+        if res.get("conversation_id") and (res["ok"] or agy.blocked_for(res["error"]) is None):
+            self.set_conversation(key, res["conversation_id"])
+        return res
 
     def _record(self, res):
         with self.lock:
@@ -178,19 +234,19 @@ class Store:
             if res.get("fastpath"):
                 self.metrics["fastpath_runs"] += 1
             else:
-                self.metrics["agy_runs"] += 1
+                self.metrics[res.get("driver", "agy") + "_runs"] += 1
             if not res.get("ok"):
                 self.metrics["failed_runs"] += 1
             ms = res.get("duration_ms")
             if ms is not None:
                 self.metrics["recent_ms"].append(ms)
 
-    def _turn(self, run, conv):
-        run.turn = agy.Turn(run.prompt, self.workspace, conv, run.emit, self.tools_dir)
+    def _turn(self, run, driver, conv, prompt):
+        run.turn = driver(prompt, self.workspace, conv, run.emit, self.tools_dir)
         try:
             return run.turn.run()
         except OSError as e:
-            return {"ok": False, "conversation_id": conv, "output": "", "error": f"could not start agy: {e}",
+            return {"ok": False, "conversation_id": conv, "output": "", "error": f"could not start {driver.name}: {e}",
                     "saw_result": False}
         finally:
             run.turn = None
@@ -211,3 +267,12 @@ class Store:
     def _prune(self):
         with self._db() as db:
             db.execute("delete from runs where created < ?", (time.time() - 7 * 86400,))
+
+
+def with_history(prompt, missed):
+    """Puts the turns another driver answered in front of the prompt."""
+    if not missed:
+        return prompt
+    lines = [f"User: {p[:1500]}\nKnight: {o[:1500]}" for p, o in missed]
+    return ("(Earlier in this chat, for context; don't answer it again:\n" + "\n\n".join(lines)
+            + ")\n\nThe new message:\n" + prompt)

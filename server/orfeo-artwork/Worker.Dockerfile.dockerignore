@@ -1,0 +1,7 @@
+**
+!native/
+!native/*.mjs
+!native/*.rs
+!native/package*.json
+!render/
+!render/scene.html

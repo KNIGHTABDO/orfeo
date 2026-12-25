@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the Orfeo artwork queue
+
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

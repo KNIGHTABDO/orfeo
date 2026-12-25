@@ -54,7 +54,7 @@ Fine already: normal downloads (iOS runs them), backup upload when leaving, artw
 - [x] Server updated after a backup (`~/deploy-backup-v3`, images tagged `pre-v3`): Knight 2.3.0, Studio, AutoMix, artwork factory, renderer; outside images pinned to the versions that ran
 - [x] Tried live: a repeated message is one run, waiting for the end through the public address, three background jobs side by side, `music.check`, `music.add`, playlists made by Knight and in the app, Studio's container restart and backup. Own test data removed
 - [x] Covers: a plan that looks a bit like another album is now kept instead of the plain template
-- [ ] Covers: 47 planned again, 14 rendered again with the same plan, wrong Apple flag of "Legends Never Die" cleared
-- [ ] Merge to main, release v3.0, clean up branches
+- [x] Covers: 47 planned again by Gemini, 14 rendered again with the same plan, "Legends Never Die" got its own. Rendered on one vast.ai machine in 22 minutes (about 6 cents), machine destroyed. 4 of them (drop dead, Shotta's., Truth, Luggage) jumped at the loop and went back to Gemini; the server renders them
+- [x] Merged to main, released as v3.0
 
 Not tried on a real iPhone: everything under BG-1 to BG-5, and the device checks listed in `fix-A.md` and `fix-B.md`.

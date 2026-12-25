@@ -61,12 +61,12 @@ enum OrfeoArtworkSource {
         }
         do {
             let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
-            let (temp, response) = try await URLSession.shared.download(for: request)
+            let (temp, response) = try await ResumingDownload.file(for: request)
             defer { try? FileManager.default.removeItem(at: temp) }
             let http = response as? HTTPURLResponse
             let code = http?.statusCode ?? 0
             if code == 404 { return .none }
-            guard code == 200 else {
+            guard ResumingDownload.isComplete(response) else {
                 Log.warning("generated artwork: HTTP \(code)", .artwork)
                 return .failed
             }

@@ -67,11 +67,14 @@ enum HLSArtwork {
         let variantText = try await text(from: variant)
         guard let media = mediaFileURL(in: variantText, base: variant) else { throw HLSError.noMedia }
 
-        let (data, resp) = try await URLSession.shared.data(for: URLRequest(url: media, timeoutInterval: 90))
-        if let http = resp as? HTTPURLResponse, http.statusCode != 200 { throw HLSError.badStatus(http.statusCode) }
+        let (temp, resp) = try await ResumingDownload.file(for: URLRequest(url: media, timeoutInterval: 90))
+        defer { try? FileManager.default.removeItem(at: temp) }
+        guard ResumingDownload.isComplete(resp) else {
+            throw HLSError.badStatus((resp as? HTTPURLResponse)?.statusCode ?? 0)
+        }
 
         let part = destination.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".part.mp4")
-        try data.write(to: part, options: .atomic)
+        try FileManager.default.moveItem(at: temp, to: part)
         guard await isPlayableVideo(part) else {
             try? FileManager.default.removeItem(at: part)
             throw HLSError.invalidVideo

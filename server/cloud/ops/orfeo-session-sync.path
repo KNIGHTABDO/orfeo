@@ -1,0 +1,6 @@
+[Unit]
+Description=Refresh the fallback session on Studio upload or removal
+[Path]
+PathChanged=/srv/orfeo/data/dashboard/cookies.txt
+[Install]
+WantedBy=multi-user.target

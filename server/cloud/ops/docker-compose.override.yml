@@ -1,0 +1,13 @@
+services:
+  orfeo-automix:
+    image: orfeo-automix:session-v1
+    environment:
+      AUTOMIX_YT_SESSION: /run/orfeo-yt/session.txt
+      AUTOMIX_YT_PROVIDER: http://bgutil-pot:4416
+    volumes:
+      - /run/orfeo-yt:/run/orfeo-yt:ro
+      - /srv/orfeo/data/automix/torch:/root/.cache/torch
+  orfeo-dashboard:
+    volumes:
+      - ./dashboard/backend/app/importer.py:/app/app/importer.py:ro
+      - ./dashboard/backend/app/media_enrich.py:/app/app/media_enrich.py:ro

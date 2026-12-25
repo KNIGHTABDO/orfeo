@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+umask 077
+install -d -m 700 /run/orfeo-yt
+src=/srv/orfeo/data/dashboard/cookies.txt
+if [ -f "$src" ] && [ ! -L "$src" ] && [ -s "$src" ]; then
+  install -m 600 "$src" /run/orfeo-yt/session.new
+  mv -f /run/orfeo-yt/session.new /run/orfeo-yt/session.txt
+else
+  rm -f /run/orfeo-yt/session.txt
+fi

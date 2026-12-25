@@ -20,7 +20,7 @@ sys.path.insert(0, str(BRAIN_ROOT))
 sys.path.insert(0, str(TOOLS_DIR))
 
 import music_ops  # noqa: E402
-from orfeo_brain import agy, fastpath, runs  # noqa: E402
+from orfeo_brain import agy, claude, fastpath, runs  # noqa: E402
 
 FAKE_JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 2500
 FAKE_MP3 = b"ID3" + b"\x00" * 15000
@@ -274,6 +274,30 @@ class FastpathAndStoreTests(unittest.TestCase):
         self.assertEqual(st["fastpath_runs"], 1)
         self.assertEqual(st["total_runs"], 1)
         self.assertEqual(agy.MODEL, os.environ.get("ORFEO_AGY_MODEL", "gemini-helium-medium"))
+
+
+class StepStatusTests(unittest.TestCase):
+    def agy_status(self, output):
+        got = []
+        t = agy.Turn("", ".", None, got.append, "")
+        t.handle({"event": "step_update", "step_update": {"step_type": "tool", "step_index": 1, "state": "DONE", "tool_name": "run",
+                  "tool_info": {"parameters": {"CommandLine": "orfeo-tool music.add a b"}, "output": output}}})
+        return got[-1]["event"], got[-1]["status"]
+
+    def test_agy_exit_codes(self):
+        for output, want in [("Command exited with code 1.\nboom", "failed"), ("Command exited with code 127.", "failed"),
+                             ("Command exited with code -9.", "failed"), ("Command exited with code 0.\nok", "completed"),
+                             ("the log says: Command exited with code 1.", "completed"), ("", "completed"), (None, "completed"),
+                             ({"a": 1}, "completed")]:
+            self.assertEqual(self.agy_status(output), ("tool.completed", want), output)
+
+    def test_claude_is_error(self):
+        for block, want in [({"is_error": True}, "failed"), ({"is_error": False}, "completed"), ({}, "completed")]:
+            got = []
+            t = claude.Turn("", ".", None, got.append, "")
+            t.handle({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "x", "name": "Bash", "input": {"command": "ls"}}]}})
+            t.handle({"type": "user", "message": {"content": [dict({"type": "tool_result", "tool_use_id": "x", "content": "out"}, **block)]}})
+            self.assertEqual((got[-1]["event"], got[-1]["status"]), ("tool.completed", want))
 
 
 if __name__ == "__main__":

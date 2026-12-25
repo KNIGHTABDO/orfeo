@@ -1,0 +1,23 @@
+#!/bin/bash
+export HOME=/root
+set -euo pipefail
+umask 077
+exec 9>/run/orfeo-backup.lock
+flock -n 9 || exit 1
+export RESTIC_REPOSITORY=/var/backups/orfeo/repo RESTIC_PASSWORD_FILE=/etc/orfeo-backup/key
+mkdir -p /var/backups/orfeo/db
+python3 - <<'PY'
+import sqlite3,pathlib
+for src in pathlib.Path('/srv/orfeo').glob('**/*.db'):
+ if not src.is_file() or 'music' in src.parts: continue
+ dest=pathlib.Path('/var/backups/orfeo/db')/src.relative_to('/srv/orfeo')
+ dest.parent.mkdir(parents=True,exist_ok=True)
+ with sqlite3.connect('file:'+str(src)+'?mode=ro',uri=True) as source,sqlite3.connect(str(dest)) as copy:
+  source.backup(copy)
+  assert copy.execute('PRAGMA quick_check').fetchone()==('ok',)
+PY
+orfeo-restic backup --quiet /srv/orfeo /var/backups/orfeo/db /etc/systemd/system /usr/local/sbin/orfeo-backup /usr/local/sbin/orfeo-session-sync /opt/orfeo-render --exclude /srv/orfeo/data/automix/yt-cache --tag orfeo
+orfeo-restic check --quiet
+orfeo-restic forget --tag orfeo --group-by host,tags --keep-daily 14 --keep-weekly 8 --keep-monthly 6 --quiet
+if [ "$(date -u +%u)" = 7 ]; then orfeo-restic prune --quiet; fi
+orfeo-restic snapshots --latest 1 --compact

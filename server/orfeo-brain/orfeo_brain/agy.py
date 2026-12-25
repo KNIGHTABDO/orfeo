@@ -154,12 +154,21 @@ class Turn:
                 self.emit(dict(base, event="tool.started"))
             if s.get("state") == "DONE":
                 outp = info.get("output")
-                self.emit(dict(base, event="tool.completed", status="completed",
+                self.emit(dict(base, event="tool.completed", status=step_status(outp),
                                output=(outp[:2000] if isinstance(outp, str) else outp)))
 
     def _text(self, t):
         self.text += t
         self.emit({"event": "message.delta", "delta": t})
+
+
+_EXIT = re.compile(r"\s*Command exited with code (-?\d+)\b")
+
+
+def step_status(output):
+    """"failed" when agy's shell output says the command did not exit with 0 (the app shows a failed step in red)."""
+    m = _EXIT.match(output) if isinstance(output, str) else None
+    return "failed" if m and int(m.group(1)) != 0 else "completed"
 
 
 def tool_view(name, params):

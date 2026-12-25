@@ -37,7 +37,9 @@ args = ['docker','run','--rm','--pull=never','--init','-i','--name=orfeo-render-
         '--pids-limit=192','--shm-size=256m','--cap-drop=ALL','--security-opt=no-new-privileges',
         f'--security-opt=seccomp={profile}', '--entrypoint=node',
         '-v',f'{here}/oracle.mjs:/engine/native/oracle.mjs:ro',
-        '-v',f'{here}/chrome.mjs:/engine/native/chrome.mjs:ro','orfeo-render:arm']
+        '-v',f'{here}/chrome.mjs:/engine/native/chrome.mjs:ro',
+        # The same scene page the factory serves, not the older copy inside the image.
+        '-v',f'{root}/app/server/orfeo-artwork/render/scene.html:/engine/render/scene.html:ro','orfeo-render:arm']
 if '--check' in sys.argv:
     args += ['--input-type=module','-e',"""
       import {readFileSync} from 'node:fs';

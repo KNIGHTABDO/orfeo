@@ -1,0 +1,231 @@
+task,size,time_seconds,ssim,effects
+001,square,3.433333,Chrome,rays custom rain
+001,tall,3.433333,Chrome,rays custom rain
+002,square,3.433333,Chrome,custom petals typography lightSweep
+002,tall,3.433333,Chrome,custom petals typography lightSweep
+003,square,3.433333,Chrome,smoke custom particles lightSweep
+003,tall,3.433333,Chrome,smoke custom particles lightSweep
+004,square,3.433333,Chrome,custom rays bokeh grain
+004,tall,3.433333,Chrome,custom rays bokeh grain
+005,square,3.366667,0.996530,equalizer typography waves glitch grain
+005,tall,3.366667,0.994618,equalizer typography waves glitch grain
+006,square,4.300000,0.996195,ripple vortex waves glitch
+006,tall,4.300000,0.996181,ripple vortex waves glitch
+007,square,3.433333,0.971633,ripple ink waves equalizer glitch
+007,tall,3.433333,0.976244,ripple ink waves equalizer glitch
+008,square,3.433333,0.977375,ripple flicker backlight lasers smoke
+008,tall,3.433333,0.978006,ripple flicker backlight lasers smoke
+009,square,3.433333,0.984134,ink floorTiles neonTrails dancers
+009,tall,3.433333,0.989096,ink floorTiles neonTrails dancers
+010,square,3.433333,0.998092,coverParallax waves lightSweep typography
+010,tall,3.433333,0.997844,coverParallax waves lightSweep typography
+011,square,3.433333,0.997935,coverParallax flock lightSweep typography
+011,tall,3.433333,0.997654,coverParallax flock lightSweep typography
+012,square,3.433333,0.993277,coverParallax smoke lightSweep typography
+012,tall,3.433333,0.993841,coverParallax smoke lightSweep typography
+013,square,3.433333,0.997337,coverParallax warpStars lightSweep typography
+013,tall,3.433333,0.996944,coverParallax warpStars lightSweep typography
+014,square,3.433333,0.993917,aurora stars caustics fog flock
+014,tall,3.433333,0.992683,aurora stars caustics fog flock
+015,square,3.433333,0.997563,coverParallax fireworks lightSweep typography
+015,tall,3.433333,0.997939,coverParallax fireworks lightSweep typography
+016,square,3.433333,0.992543,coverParallax ink lightSweep typography
+016,tall,3.433333,0.993300,coverParallax ink lightSweep typography
+017,square,3.433333,0.997103,coverParallax vortex lightSweep typography
+017,tall,3.433333,0.996570,coverParallax vortex lightSweep typography
+018,square,3.433333,0.998501,coverParallax petals lightSweep typography
+018,tall,3.433333,0.998250,coverParallax petals lightSweep typography
+019,square,3.433333,0.992930,coverParallax smoke lightSweep typography
+019,tall,3.433333,0.993819,coverParallax smoke lightSweep typography
+020,square,3.433333,0.998636,coverParallax warpStars lightSweep typography
+020,tall,3.433333,0.998220,coverParallax warpStars lightSweep typography
+021,square,3.433333,0.998114,coverParallax neonTrails lightSweep typography
+021,tall,3.433333,0.997757,coverParallax neonTrails lightSweep typography
+022,square,3.433333,Chrome,aurora custom particles stars
+022,tall,3.433333,Chrome,aurora custom particles stars
+023,square,3.433333,0.997799,coverParallax fireworks lightSweep typography
+023,tall,3.433333,0.997564,coverParallax fireworks lightSweep typography
+024,square,3.333333,0.999167,coverParallax dancers lightSweep typography
+024,tall,3.333333,0.998955,coverParallax dancers lightSweep typography
+025,square,3.433333,0.992421,coverParallax ink lightSweep typography
+025,tall,3.433333,0.993101,coverParallax ink lightSweep typography
+026,square,3.433333,0.997883,coverParallax waves lightSweep typography
+026,tall,3.433333,0.997507,coverParallax waves lightSweep typography
+027,square,3.433333,0.997704,coverParallax flock lightSweep typography
+027,tall,3.433333,0.997620,coverParallax flock lightSweep typography
+028,square,3.433333,0.991930,coverParallax smoke lightSweep typography
+028,tall,3.433333,0.993575,coverParallax smoke lightSweep typography
+029,square,3.500000,0.996948,coverParallax equalizer lightSweep typography
+029,tall,3.500000,0.996682,coverParallax equalizer lightSweep typography
+030,square,3.433333,0.998833,coverParallax petals lightSweep typography
+030,tall,3.433333,0.998484,coverParallax petals lightSweep typography
+031,square,3.433333,0.995991,coverParallax vortex lightSweep typography
+031,tall,3.433333,0.995343,coverParallax vortex lightSweep typography
+032,square,3.433333,0.996379,coverParallax aurora lightSweep typography
+032,tall,3.433333,0.996126,coverParallax aurora lightSweep typography
+033,square,3.333333,0.999442,coverParallax dancers lightSweep typography
+033,tall,3.333333,0.999362,coverParallax dancers lightSweep typography
+034,square,3.433333,0.998169,coverParallax lightning lightSweep typography
+034,tall,3.433333,0.997951,coverParallax lightning lightSweep typography
+035,square,3.433333,0.994921,coverParallax smoke lightSweep typography
+035,tall,3.433333,0.995423,coverParallax smoke lightSweep typography
+036,square,3.433333,0.996668,coverParallax flock lightSweep typography
+036,tall,3.433333,0.996400,coverParallax flock lightSweep typography
+037,square,3.433333,0.996627,coverParallax caustics lightSweep typography
+037,tall,3.433333,0.996188,coverParallax caustics lightSweep typography
+038,square,3.500000,0.994930,coverParallax equalizer lightSweep typography
+038,tall,3.500000,0.994833,coverParallax equalizer lightSweep typography
+039,square,3.433333,0.991501,coverParallax ink lightSweep typography
+039,tall,3.433333,0.992771,coverParallax ink lightSweep typography
+040,square,3.433333,0.992584,coverParallax aurora lightSweep typography
+040,tall,3.433333,0.992433,coverParallax aurora lightSweep typography
+041,square,3.433333,0.995062,coverParallax warpStars lightSweep typography
+041,tall,3.433333,0.994941,coverParallax warpStars lightSweep typography
+042,square,3.500000,0.996354,coverParallax equalizer lightSweep typography
+042,tall,3.500000,0.996186,coverParallax equalizer lightSweep typography
+043,square,3.433333,0.998791,coverParallax fireworks lightSweep typography
+043,tall,3.433333,0.998435,coverParallax fireworks lightSweep typography
+044,square,3.433333,0.996193,coverParallax aurora lightSweep typography
+044,tall,3.433333,0.995849,coverParallax aurora lightSweep typography
+045,square,3.433333,0.996199,coverParallax vortex lightSweep typography
+045,tall,3.433333,0.995732,coverParallax vortex lightSweep typography
+046,square,3.433333,0.998979,coverParallax petals lightSweep typography
+046,tall,3.433333,0.998601,coverParallax petals lightSweep typography
+047,square,3.433333,0.997636,coverParallax waves lightSweep typography
+047,tall,3.433333,0.997513,coverParallax waves lightSweep typography
+048,square,3.433333,0.997522,coverParallax neonTrails lightSweep typography
+048,tall,3.433333,0.997148,coverParallax neonTrails lightSweep typography
+049,square,3.433333,0.997340,coverParallax flock lightSweep typography
+049,tall,3.433333,0.997095,coverParallax flock lightSweep typography
+050,square,3.433333,0.998223,coverParallax warpStars lightSweep typography
+050,tall,3.433333,0.997930,coverParallax warpStars lightSweep typography
+051,square,3.433333,0.998803,coverParallax lightning lightSweep typography
+051,tall,3.433333,0.998470,coverParallax lightning lightSweep typography
+052,square,3.433333,0.992070,coverParallax ink lightSweep typography
+052,tall,3.433333,0.993103,coverParallax ink lightSweep typography
+053,square,3.433333,0.997218,coverParallax petals lightSweep typography
+053,tall,3.433333,0.997149,coverParallax petals lightSweep typography
+054,square,3.333333,0.997310,coverParallax dancers lightSweep typography
+054,tall,3.333333,0.997068,coverParallax dancers lightSweep typography
+055,square,3.433333,0.996583,coverParallax caustics lightSweep typography
+055,tall,3.433333,0.996513,coverParallax caustics lightSweep typography
+056,square,3.433333,0.996933,coverParallax waves lightSweep typography
+056,tall,3.433333,0.996637,coverParallax waves lightSweep typography
+057,square,3.433333,0.994763,coverParallax vortex lightSweep typography
+057,tall,3.433333,0.994119,coverParallax vortex lightSweep typography
+058,square,3.433333,0.983717,coverParallax smoke lightSweep typography
+058,tall,3.433333,0.986456,coverParallax smoke lightSweep typography
+059,square,3.433333,0.981836,coverParallax ink lightSweep typography
+059,tall,3.433333,0.985491,coverParallax ink lightSweep typography
+060,square,3.433333,0.999969,coverParallax flock lightSweep typography
+060,tall,3.433333,0.999940,coverParallax flock lightSweep typography
+061,square,3.433333,0.996483,coverParallax petals lightSweep typography
+061,tall,3.433333,0.996373,coverParallax petals lightSweep typography
+062,square,3.333333,0.995380,coverParallax dancers lightSweep typography
+062,tall,3.333333,0.995264,coverParallax dancers lightSweep typography
+063,square,3.433333,0.996239,coverParallax fireworks lightSweep typography
+063,tall,3.433333,0.996109,coverParallax fireworks lightSweep typography
+064,square,3.500000,0.998391,coverParallax equalizer lightSweep typography
+064,tall,3.500000,0.998325,coverParallax equalizer lightSweep typography
+065,square,3.433333,0.996086,coverParallax waves lightSweep typography
+065,tall,3.433333,0.995975,coverParallax waves lightSweep typography
+066,square,3.433333,0.996838,coverParallax neonTrails lightSweep typography
+066,tall,3.433333,0.996535,coverParallax neonTrails lightSweep typography
+067,square,3.433333,0.997463,coverParallax vortex lightSweep typography
+067,tall,3.433333,0.996921,coverParallax vortex lightSweep typography
+068,square,3.433333,0.995335,coverParallax ink lightSweep typography
+068,tall,3.433333,0.996033,coverParallax ink lightSweep typography
+069,square,3.433333,0.996096,coverParallax aurora lightSweep typography
+069,tall,3.433333,0.995981,coverParallax aurora lightSweep typography
+070,square,3.433333,0.997680,coverParallax fireworks lightSweep typography
+070,tall,3.433333,0.997451,coverParallax fireworks lightSweep typography
+071,square,3.333333,0.997722,coverParallax dancers lightSweep typography
+071,tall,3.333333,0.997596,coverParallax dancers lightSweep typography
+072,square,3.433333,0.997558,coverParallax lightning lightSweep typography
+072,tall,3.433333,0.997375,coverParallax lightning lightSweep typography
+073,square,3.433333,0.998215,coverParallax petals lightSweep typography
+073,tall,3.433333,0.998156,coverParallax petals lightSweep typography
+074,square,3.433333,0.997634,coverParallax warpStars lightSweep typography
+074,tall,3.433333,0.997450,coverParallax warpStars lightSweep typography
+075,square,3.433333,0.997662,coverParallax flock lightSweep typography
+075,tall,3.433333,0.997376,coverParallax flock lightSweep typography
+076,square,3.433333,0.988108,coverParallax smoke lightSweep typography
+076,tall,3.433333,0.990631,coverParallax smoke lightSweep typography
+077,square,3.433333,0.997663,coverParallax fireworks lightSweep typography
+077,tall,3.433333,0.997468,coverParallax fireworks lightSweep typography
+078,square,3.433333,0.997043,coverParallax caustics lightSweep typography
+078,tall,3.433333,0.996867,coverParallax caustics lightSweep typography
+079,square,3.433333,0.997458,coverParallax aurora lightSweep typography
+079,tall,3.433333,0.997199,coverParallax aurora lightSweep typography
+080,square,3.433333,0.997370,coverParallax vortex lightSweep typography
+080,tall,3.433333,0.996885,coverParallax vortex lightSweep typography
+081,square,3.433333,0.998145,coverParallax neonTrails lightSweep typography
+081,tall,3.433333,0.997766,coverParallax neonTrails lightSweep typography
+082,square,3.500000,0.998254,coverParallax equalizer lightSweep typography
+082,tall,3.500000,0.997829,coverParallax equalizer lightSweep typography
+083,square,3.433333,0.995770,coverParallax vortex lightSweep typography
+083,tall,3.433333,0.995161,coverParallax vortex lightSweep typography
+084,square,3.433333,0.995694,coverParallax lightning lightSweep typography
+084,tall,3.433333,0.995635,coverParallax lightning lightSweep typography
+085,square,3.433333,0.997808,coverParallax smoke lightSweep typography
+085,tall,3.433333,0.997625,coverParallax smoke lightSweep typography
+086,square,3.433333,0.987397,coverParallax smoke lightSweep typography
+086,tall,3.433333,0.990066,coverParallax smoke lightSweep typography
+087,square,3.433333,0.996367,coverParallax caustics lightSweep typography
+087,tall,3.433333,0.996431,coverParallax caustics lightSweep typography
+088,square,3.433333,0.997405,coverParallax flock lightSweep typography
+088,tall,3.433333,0.997235,coverParallax flock lightSweep typography
+007,square,0.000000,0.981031,ripple ink waves equalizer glitch
+007,square,8.000000,0.973672,ripple ink waves equalizer glitch
+007,tall,0.000000,0.983048,ripple ink waves equalizer glitch
+007,tall,8.000000,0.978270,ripple ink waves equalizer glitch
+008,square,0.000000,0.980097,ripple flicker backlight lasers smoke
+008,square,7.966667,0.980075,ripple flicker backlight lasers smoke
+008,tall,0.000000,0.981596,ripple flicker backlight lasers smoke
+008,tall,7.966667,0.981389,ripple flicker backlight lasers smoke
+034,square,0.000000,0.998437,coverParallax lightning lightSweep typography
+034,square,7.966667,0.998709,coverParallax lightning lightSweep typography
+034,tall,0.000000,0.998074,coverParallax lightning lightSweep typography
+034,tall,7.966667,0.998349,coverParallax lightning lightSweep typography
+005,square,0.000000,0.994410,equalizer typography waves glitch grain
+005,square,7.866667,0.992932,equalizer typography waves glitch grain
+005,tall,0.000000,0.993147,equalizer typography waves glitch grain
+005,tall,7.866667,0.990936,equalizer typography waves glitch grain
+010,square,0.000000,0.998264,coverParallax waves lightSweep typography
+010,square,7.966667,0.998804,coverParallax waves lightSweep typography
+010,tall,0.000000,0.997965,coverParallax waves lightSweep typography
+010,tall,7.966667,0.998542,coverParallax waves lightSweep typography
+012,square,0.000000,0.992991,coverParallax smoke lightSweep typography
+012,square,7.966667,0.994311,coverParallax smoke lightSweep typography
+012,tall,0.000000,0.994040,coverParallax smoke lightSweep typography
+012,tall,7.966667,0.994907,coverParallax smoke lightSweep typography
+001-rays,square,3.433333,0.998153,rays
+001-rain,square,3.433333,0.998584,rain
+002-petals,square,3.433333,0.998323,petals
+002-typography,square,3.433333,0.998197,typography
+002-lightSweep,square,3.433333,0.997420,lightSweep
+003-smoke,square,3.433333,0.988482,smoke
+003-particles,square,3.433333,0.998558,particles
+004-bokeh,square,3.433333,0.997153,bokeh
+004-grain,square,3.433333,0.995978,grain
+005-equalizer,square,3.366667,0.998102,equalizer
+005-waves,square,3.366667,0.998005,waves
+005-glitch,square,0.000000,0.993162,glitch
+006-ripple,square,4.300000,0.996606,ripple
+006-vortex,square,4.300000,0.998742,vortex
+007-ink,square,3.433333,0.963160,ink
+008-flicker,square,3.433333,0.997589,flicker
+008-backlight,square,3.433333,0.994313,backlight
+008-lasers,square,3.433333,0.991769,lasers
+009-floorTiles,square,3.433333,0.997985,floorTiles
+009-neonTrails,square,3.433333,0.997183,neonTrails
+009-dancers,square,3.433333,0.996462,dancers
+010-coverParallax,square,3.433333,0.998704,coverParallax
+011-flock,square,3.433333,0.998530,flock
+013-warpStars,square,3.433333,0.998583,warpStars
+014-aurora,square,3.433333,0.997958,aurora
+014-stars,square,3.433333,0.998333,stars
+014-caustics,square,3.433333,0.998138,caustics
+014-fog,square,3.433333,0.994562,fog
+015-fireworks,square,3.433333,0.998969,fireworks
+034-lightning,square,0.800000,0.998849,lightning

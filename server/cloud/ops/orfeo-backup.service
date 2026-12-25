@@ -1,0 +1,8 @@
+[Unit]
+Description=Encrypted Orfeo snapshot and SQLite integrity check
+After=local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/orfeo-backup
+Nice=12
+IOSchedulingClass=idle

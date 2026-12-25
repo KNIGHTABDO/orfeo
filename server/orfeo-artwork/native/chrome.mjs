@@ -24,6 +24,19 @@ export async function launch() {
 export async function reference(browser, dir, task, [width, height]) {
   const page = await browser.newPage({ viewport: { width, height } });
   await page.context().setOffline(true);
+  // A lost canvas ignores all drawing without an error, so the loss is remembered (same check as colab/worker.py).
+  await page.addInitScript(() => {
+    window.__canvasLost = false;
+    const get = HTMLCanvasElement.prototype.getContext, seen = new WeakSet();
+    HTMLCanvasElement.prototype.getContext = function (...a) {
+      const ctx = get.apply(this, a);
+      if (ctx && !seen.has(this)) {
+        seen.add(this);
+        this.addEventListener('contextlost', () => { window.__canvasLost = true; });
+      }
+      return ctx;
+    };
+  });
   await page.goto(new URL('../render/scene.html', import.meta.url).href);
   const url = (name) => pathToFileURL(path.resolve(dir, name)).href;
   const scene = {
@@ -36,6 +49,11 @@ export async function reference(browser, dir, task, [width, height]) {
   const info = await page.evaluate((s) => window.__load(s), scene);
   if (info.errors.length) throw new Error(info.errors.join(', '));
   return { page, video: info.hasVideo };
+}
+
+async function checkCanvases(page, name) {
+  if (await page.evaluate(() => window.__canvasLost || outCtx.isContextLost()))
+    throw new Error(name + ': the browser dropped the canvases');
 }
 
 async function size(browser, dir, task, out, name, progress, baseline) {
@@ -54,6 +72,7 @@ async function size(browser, dir, task, out, name, progress, baseline) {
           Buffer.from(s, 'base64'),
         );
       }
+      await checkCanvases(page, name);
       for (const data of batch) {
         if (!i && name === 'square') await writeFile(path.join(out, 'poster.jpg'), data);
         await enc.write(data);
@@ -61,6 +80,8 @@ async function size(browser, dir, task, out, name, progress, baseline) {
         i++;
       }
     }
+    await new Promise((r) => setTimeout(r, 300));   // the event arrives a moment after the loss
+    await checkCanvases(page, name);
     await enc.end();
   } finally {
     enc.stop();

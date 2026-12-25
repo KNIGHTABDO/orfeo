@@ -1,0 +1,9 @@
+[Unit]
+Description=Mirror Studio's YouTube session to a private read-only mount
+Before=docker.service
+After=local-fs.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/orfeo-session-sync
+[Install]
+WantedBy=multi-user.target

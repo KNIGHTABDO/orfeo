@@ -68,4 +68,5 @@ class Turn(agy.Turn):
         out = b.get("content")
         if isinstance(out, list):
             out = "\n".join(p.get("text", "") for p in out if isinstance(p, dict))
-        self.emit(dict(base, event="tool.completed", status="completed", output=str(out or "")[:2000]))
+        self.emit(dict(base, event="tool.completed", status="failed" if b.get("is_error") else "completed",
+                       output=str(out or "")[:2000]))

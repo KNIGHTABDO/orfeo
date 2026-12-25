@@ -25,7 +25,8 @@ function factsText(facts, colors) {
  * - first plan: study the album, invent an original concept (the concept log says what is taken);
  * - revision (critique + previousPlan): keep the idea, fix what the critic saw;
  * - rethink (critique + rejected, no previousPlan): the idea itself failed; a NEW idea, the old one banned.
- * `log` = queue.concepts(): a plan that repeats another album is refused and he tries again with the reason.
+ * `log` = queue.concepts(): a plan that repeats another album is refused once and he tries again with the reason. If
+ * nothing better comes, it is used all the same: his own scene, a bit like another one, beats the built-in template.
  * Returns a normalized plan (with `by: 'knight'`). Throws when agy fails twice.
  */
 export async function planFor(facts, coverRef, colors = [], note = null,
@@ -46,16 +47,19 @@ export async function planFor(facts, coverRef, colors = [], note = null,
       'and use a different technique family for the hero. A new concept, not a variation.');
   }
   parts.push('Write the scene plan now. Reply with only the JSON object described in STYLE.md.');
-  let prompt = parts.join('\n\n'), lastErr;
+  let prompt = parts.join('\n\n'), lastErr, repeated = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
       const reply = await agyTurn(prompt, { files: { 'cover.jpg': coverRef, ...DOCS }, signal });
       const raw = json(reply);
       const plan = normalizePlan({ ...raw, by: 'knight' }, facts.id);
       if (!plan.layers.length) throw new Error('the plan has no layers');
-      const rep = repeatOf(plan, log, HEROES);
-      if (rep) throw new Error(`this repeats another album: ${rep.why}. Invent something of your own for THIS album`);
       if (rethink && (plan.concept || plan.idea) === (rethink.concept || rethink.idea)) throw new Error('that is the same concept that failed');
+      const rep = repeatOf(plan, log, HEROES);
+      if (rep) {
+        repeated = plan;
+        throw new Error(`this repeats another album: ${rep.why}. Invent something of your own for THIS album`);
+      }
       dlog.info(`plan for ${facts.name}: ${plan.concept || plan.idea}`);
       return plan;
     } catch (e) {
@@ -65,6 +69,7 @@ export async function planFor(facts, coverRef, colors = [], note = null,
       prompt = `${parts.join('\n\n')}\n\nYour last answer was refused: ${String(e.message).slice(0, 400)}\nFix it and reply with only the JSON.`;
     }
   }
+  if (repeated) return repeated;
   throw lastErr;
 }
 

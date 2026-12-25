@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 import os
@@ -35,6 +36,7 @@ LANDING_SONGS = set(filter(None, os.environ.get("AUTOMIX_LANDING_SONGS", "24dHjf
 LANDING_ORIGIN = re.compile(r"^https://([a-z0-9-]+\.)?streamora-5w5\.pages\.dev$|^http://(localhost|127\.0\.0\.1)(:\d+)?$")
 AUDIO_TYPES = {".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".flac": "audio/flac", ".ogg": "audio/ogg", ".opus": "audio/ogg"}
 SCAN_INTERVAL = float(os.environ.get("AUTOMIX_SCAN_INTERVAL", "10"))
+BATCH_TOKEN_LIFE = 7 * 86400
 
 
 class Store:
@@ -250,9 +252,14 @@ def query_int(query: dict[str, str], name: str, default: int) -> int:
 
 
 def batch_token() -> str | None:
-    """Secret for an external analysis worker (e.g. a Colab GPU), from ~/automix/data/batch_token. None = off."""
+    """Secret for an external analysis worker (e.g. a Colab GPU), from ~/automix/data/batch_token. None = off.
+
+    It stops working a week after the file was written, so a forgotten one does not stay open.
+    """
     path = os.path.join(DATA_DIR, "batch_token")
     try:
+        if time.time() - os.path.getmtime(path) > BATCH_TOKEN_LIFE:
+            return None
         with open(path) as f:
             token = f.read().strip()
         return token if len(token) >= 32 else None
@@ -302,7 +309,8 @@ def make_handler(store: Store, worker: Worker, auth: Auth, yt: YouTube):
             """('manifest'|'file'|'result', id) for /automix/v1/batch/<token>/..., when the token matches."""
             parts = path.split("/")
             token = batch_token()
-            if len(parts) < 6 or parts[3] != "batch" or not token or parts[4] != token:
+            if (len(parts) < 6 or parts[3] != "batch" or not token
+                    or not hmac.compare_digest(parts[4].encode(), token.encode())):
                 return None
             return parts[5], (parts[6] if len(parts) > 6 else "")
 

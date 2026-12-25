@@ -47,7 +47,7 @@ It can also run as a container: `server/cloud/docker-compose.yml`.
 
 A large backlog can be analysed on a free GPU instead of the server's CPU: `colab_worker.py` (Colab) and
 `kaggle_automix.py` (Kaggle) pull songs through a secret batch link (`/automix/v1/batch/<token>`) and post the
-results back.
+results back. The link works for 7 days after the token is written (Studio › Engines makes a new one).
 
 ## Checking quality
 

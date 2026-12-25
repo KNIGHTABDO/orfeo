@@ -37,3 +37,13 @@ Test leftovers removed on 2026-12-25: 4 test songs, playlist "audit-a3 mix", cov
 - [ ] Server deploy with a backup first, then release v3
 The user's decisions (2026-12-25): off-site backup goes to the private GitHub repo `orfeo-vault`; Knight stays set up as it is (A3-S1 accepted) and runs on agy (Gemini 4 Helium) with Claude Sonnet as backup, both on medium; the Kick widget is removed completely; the 47 fallback covers are planned again with Gemini and rendered on a vast.ai GPU as on Dec 23 (allowed by the user), afterwards new covers keep rendering on the server.
 Done: off-site backup runs nightly and was test-restored; Knight's Claude backup is Sonnet 5.6.
+
+## Phase 5: work that goes on when the app is closed (asked by the user, done by the lead after both agents)
+Checked live: a Knight run whose app connection was cut after 3 s still finished on the server and its answer was kept.
+Found in the app (code read by the lead), to fix after `fix/app` and `fix/server` are in:
+- BG-1 (High): leave the app right after Send, before the server answered: the message gets no reply, ever (`HermesService.sendMessage`, catch path while in background). Fix: the app picks the run id and saves the reply as "running" first; the server treats a repeated id as the same run, so sending again is safe.
+- BG-2 (Medium): iOS stops the app after about 30 s, so long jobs give no "Knight answered" or "added" notification until the app is opened. Fix: a background URLSession request that the server answers when the run ends; iOS then wakes the app. Not possible after a force quit.
+- BG-3 (High): adding many songs goes one by one from the app (`NavidromeImportCenter.drain`); closed app = only the current song is added. Fix: hand all songs to the server at once, with their own limit so a normal chat never waits behind them.
+- BG-4 (Medium): the watch for an added song uses clock time, so after 3 minutes in the background it says "Not found yet" or "Couldn't add" without looking once more (`ArrivalWatcher.resumePendingWatches`, `performWatch`, `NavidromeImportCenter.confirmArrival`).
+- BG-5 (Medium, suspected): in the background, no background task is held while the next YouTube song is being looked up, so music can stop between songs.
+Fine already: normal downloads (iOS runs them), backup upload when leaving, artwork and imports on the server.

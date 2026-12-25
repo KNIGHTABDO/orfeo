@@ -4,6 +4,8 @@ import UIKit
 /// Lets iOS wake the app when Knight finishes. iOS itself holds one request per run, which the server answers only
 /// when the run is over, so it works with the app suspended or closed by iOS (not after a swipe out of the app
 /// switcher: iOS drops the requests then, and the answer is picked up at the next launch).
+///
+/// Must be created at every launch: that reconnects it to the requests of an earlier one.
 @MainActor
 final class KnightRunListener: NSObject {
     nonisolated static let sessionIdentifier = "com.knightabdo.knightmusic.knight-runs"
@@ -33,9 +35,6 @@ final class KnightRunListener: NSObject {
             }
         }
     }
-
-    /// Reconnects to the requests of an earlier launch. Must happen at every launch, or their answers are lost.
-    func activate() {}
 
     /// `one` is enough for a batch: the app settles every run it knows about each time it wakes.
     func listen(to runIds: [String], one: Bool = false, baseURL: URL?, apiKey: String) async {

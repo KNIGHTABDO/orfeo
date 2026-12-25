@@ -25,6 +25,7 @@ final class AppModel {
     let discord = DiscordPresenceService()
     let updates = UpdateChecker()
     @ObservationIgnored private var autoMixShowcase: AutoMixShowcase?
+    @ObservationIgnored var playbackHold: PlaybackBackgroundHold?
     let autoDownloader = AutoDownloader()
     let shazam = ShazamService()
     let backup = AccountBackupService()

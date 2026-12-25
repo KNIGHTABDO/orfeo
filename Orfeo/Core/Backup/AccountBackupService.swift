@@ -185,7 +185,13 @@ final class AccountBackupService {
         var outgoing = captureLocal(account: current)
         // Secrets this device couldn't open stay on the server unless this device has its own.
         outgoing.undecryptedSecrets = (remote?.content.undecryptedSecrets ?? [:]).filter { outgoing.secrets[$0.key] == nil }
-        try await upload(outgoing, fingerprint: outgoing.fingerprint, playlists: playlists, client: client, account: current)
+        let fingerprint = outgoing.fingerprint
+        // Only a recorded deletion takes a chat out of the server copy, never this device failing to store or read it.
+        for (name, chat) in remote?.content.conversations ?? [:]
+        where outgoing.conversations[name] == nil && outgoing.deletedChats?[name] == nil {
+            outgoing.conversations[name] = chat
+        }
+        try await upload(outgoing, fingerprint: fingerprint, playlists: playlists, client: client, account: current)
         if userInitiated { postNotice("Settings backed up to \(account.name)") }
     }
 

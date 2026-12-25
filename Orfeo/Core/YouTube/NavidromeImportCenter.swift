@@ -57,6 +57,7 @@ final class NavidromeImportCenter {
     @ObservationIgnored private var didResume = false
     @ObservationIgnored private var needsScan = false
     @ObservationIgnored private var looks = 0
+    @ObservationIgnored private var lastLook = Date.distantPast
     @ObservationIgnored private var writingBaselines: Set<UUID> = []
 
     /// The job the progress pill shows: the running one, else the latest finished one.
@@ -217,7 +218,9 @@ final class NavidromeImportCenter {
                 if !saved { self.ui?.showToast("Couldn’t save pending imports on this device.") }
                 if let baseline {
                     self.writingBaselines.remove(baseline)
-                    if self.nextWaitingJob != nil { self.startRunnerIfNeeded() }
+                    guard self.nextWaitingJob != nil else { return }
+                    // A running loop would only notice in a few seconds, and the app may be closed by then.
+                    if self.runner == nil { self.startRunnerIfNeeded() } else { await self.submitWaiting() }
                 }
             }
         }
@@ -344,6 +347,10 @@ final class NavidromeImportCenter {
         }
 
         // Saved before it is sent: after a restart the same chat is followed, so Knight is never asked twice.
+        if let sent = job.conversationId, DeletedChats.all["\(sent).json"] != nil {
+            finish(job.id, .failed("Stopped: its Knight chat was deleted."))
+            return true
+        }
         let conversationId = job.conversationId ?? "km-\(UUID().uuidString.lowercased())"
         update(job.id) { $0.conversationId = conversationId; $0.state = .working; $0.stage = "Sending to Knight…" }
         return await hermes.submitJob(conversationId: conversationId, title: "Add \(job.song.title)",
@@ -415,7 +422,7 @@ final class NavidromeImportCenter {
     /// One look at the library for every song Knight is done with. A song is only given up after a look past its
     /// deadline, so time spent suspended never counts against it.
     private func confirmArrivals() async {
-        guard let app, let database = app.database else { return }
+        guard let app, let database = app.database, Date().timeIntervalSince(lastLook) >= 5 else { return }
         if needsScan {
             needsScan = false
             do {
@@ -427,6 +434,7 @@ final class NavidromeImportCenter {
         // A full pass also covers servers whose scan token doesn't change. Other looks use incremental sync.
         let looked = await app.refresh(force: looks % 6 == 0)
         looks += 1
+        lastLook = Date()
         for job in jobs where job.state == .importing {
             guard isCurrent(job.id) else { continue }
             do {

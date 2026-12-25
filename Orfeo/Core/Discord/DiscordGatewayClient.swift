@@ -159,9 +159,8 @@ final class DiscordGatewayClient {
     private func handleWebSocketFailure(error: Error) {
         guard !isIntentionalDisconnect else { return }
 
-        let nsError = error as NSError
-        // Discord Close Code 4004 = Authentication Failed
-        if nsError.code == 4004 || nsError.localizedDescription.contains("4004") {
+        // Discord close code 4004 = authentication failed. Only the task has it: the error says "not connected".
+        if webSocketTask?.closeCode.rawValue == 4004 {
             currentState = .error("Authentication Failed: Invalid Discord token.")
             authFailed = true
             stopWebSocket()

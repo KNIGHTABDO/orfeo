@@ -115,7 +115,7 @@ struct DiscordSettingsView: View {
             } header: {
                 Text("Account Credentials")
             } footer: {
-                Text("Your token is saved exclusively to your device's encrypted Keychain and connects directly to Discord's official Gateway.")
+                Text("Your token is kept in this device's Keychain, is included (encrypted) in your Orfeo account backup, and connects directly to Discord's official Gateway.")
             }
 
             // Display Preferences Section

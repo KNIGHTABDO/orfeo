@@ -426,7 +426,7 @@ final class PlaybackWatchdog {
             let offline: [URLError.Code] = [.timedOut, .cannotFindHost, .cannotConnectToHost, .networkConnectionLost,
                                             .dnsLookupFailed, .notConnectedToInternet, .internationalRoamingOff,
                                             .callIsActive, .dataNotAllowed, .secureConnectionFailed]
-            return offline.contains(URLError.Code(rawValue: nsError.code))
+            return offline.contains { $0.rawValue == nsError.code }
         }
         return isConnectivity(nsError.userInfo[NSUnderlyingErrorKey] as? Error)
     }

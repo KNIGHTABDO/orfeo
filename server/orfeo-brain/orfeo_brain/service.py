@@ -2,6 +2,8 @@
 
 The app (HermesClient.swift) can't tell the difference: /health, /v1/models, /v1/runs, /v1/runs/<id>,
 /v1/runs/<id>/events (SSE), /v1/runs/<id>/stop. All but /health need `Authorization: Bearer <API_SERVER_KEY>`.
+Beyond Hermes: POST /v1/runs takes the app's own `run_id` (the same id is the same run) and `background` (song imports,
+which run beside the chats); GET /v1/runs?ids=a,b answers several at once; GET /v1/runs/<id>/wait answers when it is over.
 """
 import hmac
 import json
@@ -9,11 +11,15 @@ import os
 import re
 import socket
 import sys
+import time
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .runs import TERMINAL, Store
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
+RUN_ID = re.compile(r"run_[A-Za-z0-9_-]{16,64}")
+WAIT_SECONDS = 50 * 60
 HOME = os.environ.get("ORFEO_BRAIN_HOME", os.path.expanduser("~/orfeo-brain"))
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -82,12 +88,18 @@ class Handler(BaseHTTPRequestHandler):
                 {"id": "hermes-knight", "object": "model", "owned_by": "orfeo-brain"}]})
         if path == "/v1/stats":
             return self.send(200, self.store.stats())
-        m = re.fullmatch(r"/v1/runs/([\w-]+)(/events)?", path)
+        if path == "/v1/runs":
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query)
+            found = [self.store.get(i) for i in ",".join(query.get("ids", [])).split(",")[:200] if i]
+            return self.send(200, {"runs": [run.view() for run in found if run]})
+        m = re.fullmatch(r"/v1/runs/([\w-]+)(/events|/wait)?", path)
         if not m:
             return self.send(404, {"error": {"message": "not found"}})
         run = self.store.get(m.group(1))
         if not run:
             return self.send(404, {"error": {"message": "no such run"}})
+        if m.group(2) == "/wait":
+            return self.wait(run)
         if m.group(2):
             return self.stream(run)
         return self.send(200, run.view())
@@ -101,7 +113,10 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(b, dict) or not str(b.get("input") or "").strip():
                 return self.send(400, {"error": {"message": "input is required"}})
             text = b["input"] if isinstance(b["input"], str) else json.dumps(b["input"])
-            run = self.store.start(str(b.get("session_id") or "default"), text)
+            run_id = b.get("run_id")
+            if run_id is not None and not (isinstance(run_id, str) and RUN_ID.fullmatch(run_id)):
+                return self.send(400, {"error": {"message": "run_id must be run_ and 16 to 64 letters or digits"}})
+            run = self.store.start(str(b.get("session_id") or "default"), text, run_id, b.get("background") is True)
             return self.send(202, {"run_id": run.id, "status": run.status})
         m = re.fullmatch(r"/v1/runs/([\w-]+)/stop", path)
         if m:
@@ -111,6 +126,26 @@ class Handler(BaseHTTPRequestHandler):
             self.store.stop(run)
             return self.send(200, {"run_id": run.id, "status": "stopping"})
         return self.send(404, {"error": {"message": "not found"}})
+
+    def wait(self, run):
+        """Answers with the run once it is over. A space every 15 s keeps the connection open (JSON allows them), so
+        iOS can hold this request for a closed app and wake it when the answer comes."""
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Accel-Buffering", "no")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.close_connection = True
+        until = time.monotonic() + WAIT_SECONDS
+        try:
+            while not run.wait(15) and time.monotonic() < until:
+                self.wfile.write(b" ")
+                self.wfile.flush()
+            self.wfile.write(json.dumps(run.view()).encode())
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            return
 
     def stream(self, run):
         """SSE: replay every event from the start, then follow live; ping every 15 s; end with [DONE]."""

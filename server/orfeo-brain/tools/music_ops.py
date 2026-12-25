@@ -257,7 +257,7 @@ def _file_is_song(stem: str, folders: tuple[str, ...], artist: str, wanted: tupl
         if song_match.song_key(" - ".join(pieces)) == wanted:
             return True
         head = pieces[0].strip()
-        if len(pieces) < 2 or not (head.isdigit() or song_match.fold(head) in known):
+        if len(pieces) < 2 or not (head.replace("-", "").isdigit() or song_match.fold(head) in known):
             return False
         pieces = pieces[1:]
 

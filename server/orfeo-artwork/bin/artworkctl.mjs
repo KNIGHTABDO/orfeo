@@ -1,7 +1,7 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 // Small CLI over the local API. artworkctl status | album <id> | queue <id>… [--note "…"] | redo <id> "<note>"
 //   | use <albumId> <jobId> | jobs [state] | job <id> | plan <albumId> | events [jobId] | settings [key=value…]
-//   | review <jobId> ok|no ["reason"]
+//   | review <jobId> ok|no ["reason"] | replan-fallbacks
 import { config } from '../src/config.mjs';
 
 const BASE = process.env.ORFEO_ARTWORK_URL || `http://127.0.0.1:${config.port}/artwork/v1`;
@@ -38,6 +38,7 @@ switch (cmd) {
   case 'colab': out = await call('GET', `/render/colab${args[0] ? `?log=${enc(args[0])}` : ''}`); break;
   case 'scan-apple': out = await call('POST', '/scan-apple', { force: args.includes('--force') }); break;
   case 'queue-missing': out = await call('POST', '/queue-missing', { limit: Number(args[0]) || 20 }); break;
+  case 'replan-fallbacks': out = await call('POST', '/jobs/replan-fallbacks'); break;
   case 'batch': { const note = flag('--note'); out = await call('POST', '/director/batch', { albumIds: args, note, source: 'cli' }); break; }
   case 'review': out = await call('POST', `/jobs/${enc(args[0])}/review`, { ok: args[1] === 'ok', reason: args[2] || null }); break;
   case 'settings':
@@ -47,6 +48,6 @@ switch (cmd) {
       return [k, v === 'true' ? true : v === 'false' ? false : isNaN(Number(v)) ? v : Number(v)];
     })));
     break;
-  default: console.error('commands: status album queue batch scan-apple queue-missing redo use jobs job plan events review settings pair render colab [loglines]'); process.exit(2);
+  default: console.error('commands: status album queue batch replan-fallbacks scan-apple queue-missing redo use jobs job plan events review settings pair render colab [loglines]'); process.exit(2);
 }
 console.log(JSON.stringify(out, null, 2));

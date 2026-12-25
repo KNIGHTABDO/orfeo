@@ -9,11 +9,11 @@ import { pauseReason } from './gentle.mjs';
 import { albumFacts } from './navidrome.mjs';
 import { referenceCover, palette, probe, meanLuma, alignVideo } from './media.mjs';
 import { fallbackPlan, normalizePlan } from './planner.mjs';
-import { makeLayer } from './providers/index.mjs';
+import { makeLayer, canMake } from './providers/index.mjs';
 import { render } from './render/render.mjs';
 import { classify } from './classify.mjs';
 import { planFor } from './director.mjs';
-import { critique, critiqueText } from './critic.mjs';
+import { critique, critiqueText, metrics, numberProblems } from './critic.mjs';
 import { recentHeroes } from './concepts.mjs';
 
 const log = logger('pipeline');
@@ -23,6 +23,22 @@ const BACKOFF_MIN = [5, 30, 120];
 
 export const albumDir = (albumId) => path.join(config.outputDir, albumId.replace(/[^\w-]/g, '_'));
 export const variantDir = (job) => path.join(albumDir(job.album_id), `v${job.variant}`);
+
+/** refs/cover.jpg: the album's cover as every step sees it, made again when the cover itself changes. */
+export async function albumReference(albumId, source, signal) {
+  const ref = path.join(albumDir(albumId), 'refs', 'cover.jpg'), stamp = `${ref}.from`;
+  const st = fs.statSync(source), from = `${source}|${st.size}|${Math.floor(st.mtimeMs)}`;
+  let made = null;
+  try { made = fs.readFileSync(stamp, 'utf8'); } catch {}
+  if (made !== from || !exists(ref, 1000)) {
+    await referenceCover(source, ref, signal);
+    fs.writeFileSync(stamp, from);
+  }
+  return ref;
+}
+
+/** A broken render is made again, not only checked again. */
+const rerender = (message) => Object.assign(new Error(message), { resume: 'compositing' });
 
 /** Thrown when a step must wait (no plan yet, paused) rather than fail. */
 class Later extends Error {
@@ -153,7 +169,7 @@ export class Worker {
       this.q.setState(job.id, 'failed', { attempts, error: msg, error_class: cls, detail: null, retry_at: null });
     } else {
       this.q.setState(job.id, 'retry_later', { attempts, error: msg, error_class: cls,
-        detail: `resume:${ACTIVE_STEP(cur.state)}`, retry_at: Date.now() + BACKOFF_MIN[attempts - 1] * 60_000 });
+        detail: `resume:${e?.resume || ACTIVE_STEP(cur.state)}`, retry_at: Date.now() + BACKOFF_MIN[attempts - 1] * 60_000 });
     }
   }
 
@@ -177,8 +193,7 @@ export class Worker {
     if (!facts) throw Object.assign(new Error('album not found in Navidrome'), { cls: 'invalid_params' });
     if (!facts.cover) throw Object.assign(new Error('the album has no cover image'), { cls: 'invalid_params' });
     if (!job.album) this.q.setState(job.id, 'new', { album: facts.name, artist: facts.artist });
-    const ref = path.join(albumDir(job.album_id), 'refs', 'cover.jpg');
-    if (!exists(ref, 10_000)) await referenceCover(facts.cover.path, ref, signal);
+    await albumReference(job.album_id, facts.cover.path, signal);
     return 'concept';
   }
 
@@ -187,6 +202,9 @@ export class Worker {
     const facts = albumFacts(job.album_id);
     const ref = path.join(albumDir(job.album_id), 'refs', 'cover.jpg');
     const colors = await palette(ref).catch(() => []);
+    // A replan exists to replace a built-in plan: it waits or fails, it never falls back to another one.
+    const replan = job.source === 'replan';
+    if (replan && !config.director) throw new Error('replanning needs the director to be on');
     if (config.director) {
       // Knight looks at the cover and writes the scene himself; if agy is down the template plan follows.
       this.q.progress(job.id, 'Knight is planning the scene', 0.05);
@@ -196,7 +214,7 @@ export class Worker {
         this.q.event(job.id, 'info', `Knight's plan: ${plan.idea}`);
         return 'layers';
       } catch (e) {
-        if (signal?.aborted || e.aiLimitMs) throw e;
+        if (signal?.aborted || e.aiLimitMs || replan) throw e;
         this.q.event(job.id, 'warn', `Knight could not plan (${String(e.message).slice(0, 160)}); using the built-in plan`);
       }
     }
@@ -217,7 +235,11 @@ export class Worker {
     const dir = path.join(variantDir(job), 'layers');
     // The tall frame is a real composition: a 3:4 plate that extends the cover's world up and down. Without
     // it the tall output falls back to a full-bleed crop of the square.
-    if (config.tallStage !== false && !plan.layers.some((l) => l.stage) && this.q.layer(job.id, STAGE_LAYER.id)?.state !== 'failed') {
+    if (!canMake(STAGE_LAYER.kind)) {
+      // Nothing can draw it here: drop one that was planned and never made. The tall output extends the cover.
+      const layers = plan.layers.filter((l) => !l.stage || this.q.layer(job.id, l.id)?.state === 'done');
+      if (layers.length !== plan.layers.length) { plan.layers = layers; this.q.setPlan(job.id, plan); }
+    } else if (config.tallStage !== false && !plan.layers.some((l) => l.stage) && this.q.layer(job.id, STAGE_LAYER.id)?.state !== 'failed') {
       plan.layers.push({ ...STAGE_LAYER });
       this.q.setPlan(job.id, plan);
     }
@@ -318,18 +340,26 @@ export class Worker {
   async review(job, signal) {
     const dir = variantDir(job);
     this.q.progress(job.id, 'checking the result', 0.94);
-    for (const [f, min] of [['square.mp4', 50_000], ['tall.mp4', 50_000], ['poster.jpg', 10_000]]) {
-      if (!exists(path.join(dir, f), min)) throw new Error(`${f} is missing or too small`);
-    }
-    for (const f of ['square.mp4', 'tall.mp4']) {
-      const p = await probe(path.join(dir, f));
-      if (!(p.duration >= 2)) throw new Error(`${f} is too short (${p.duration}s)`);
+    // Not by size: a plain dark cover makes a small and perfectly good clip.
+    for (const f of ['square.mp4', 'tall.mp4', 'poster.jpg']) {
+      const p = await probe(path.join(dir, f)).catch(() => null);
+      if (!p?.width) throw rerender(`${f} is missing or broken`);
+      if (f.endsWith('.mp4') && !(p.duration >= 2)) throw rerender(`${f} is too short (${p.duration}s)`);
     }
     const l = await meanLuma(path.join(dir, 'poster.jpg'));
-    if (l.mean < 5 || l.range < 5) throw new Error('the poster is blank (all black or one flat colour)');
+    if (l.mean < 5 || l.range < 5) throw rerender('the poster is blank (all black or one flat colour)');
     if (config.critic) {
       const next = await this.criticPass(job, signal);
       if (next) return next;
+    }
+    const problems = await this.numberCheck(job);
+    if (problems.length) {
+      // The album keeps what it has. 'artworkctl review <job> ok' publishes this one all the same.
+      const why = problems.join('; ').slice(0, 300);
+      this.q.event(job.id, 'warn', `held for review: ${why}`);
+      this.q.setState(job.id, 'review', { step: 'held for review', progress: 0.97, error: why, error_class: 'quality',
+        retry_at: Date.now() + 365 * 86_400_000 });
+      return 'parked';
     }
     if (!config.autoPublish) {
       this.q.progress(job.id, 'waiting for review', 0.97);
@@ -337,6 +367,16 @@ export class Worker {
       return 'parked';
     }
     return this.publish(job);
+  }
+
+  /** The free checks of the critic (motion, loop seam, distance from the cover). No AI. */
+  async numberCheck(job) {
+    const dir = variantDir(job), ref = path.join(albumDir(job.album_id), 'refs', 'cover.jpg');
+    const square = await metrics(path.join(dir, 'square.mp4'), ref);
+    const tall = await metrics(path.join(dir, 'tall.mp4'), ref);
+    // The tall frame has its own seam and cuts; how much of it moves is judged on the square.
+    return [...numberProblems(square),
+      ...numberProblems(tall).filter((p) => /restarts|jumps hard/.test(p)).map((p) => `tall: ${p}`)];
   }
 
   /**
@@ -453,7 +493,7 @@ const TERMINAL = ['published', 'failed', 'blocked', 'retry_later', 'parked', 're
 const ACTIVE_STEP = (s) => (['new', 'concept', 'layers', 'compositing', 'review'].includes(s) ? s : 'new');
 
 /** The plan without bulky bits, for the revision prompt. */
-function stripPlan(p) { const { albumId, by, conceptId, ...rest } = p; return rest; }
+function stripPlan(p) { const { albumId, by, conceptId, fallback, ...rest } = p; return rest; }
 
 function exists(f, min = 1) { try { return fs.statSync(f).size >= min; } catch { return false; } }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

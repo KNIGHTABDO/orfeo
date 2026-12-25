@@ -59,7 +59,7 @@ Orfeo/
   UI/Home UI/Search UI/Library UI/Detail UI/Player UI/Settings UI/Onboarding
   UI/Knight UI/YouTube UI/Recognition UI/Intro UI/Interaction
 OrfeoWidgets/ (widgets, Control Center, recognition and transfer Live Activities; `Shared/` also compiles into the app)
-KickLiveWidget/ (Kick live-status widget)   OrfeoBroadcast/ (broadcast upload extension)   OrfeoUITests/ (UI audit)
+OrfeoBroadcast/ (broadcast upload extension)   OrfeoUITests/ (UI audit)
 ```
 - **Offline-first.** Every list/screen reads the local GRDB mirror (instant, works offline). The network only
   feeds the mirror (SyncEngine) or performs actions (star, rate, playlist edits → write to server, then to DB

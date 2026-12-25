@@ -14,6 +14,5 @@ struct OrfeoWidgetsBundle: WidgetBundle {
         LoveCurrentSongControlWidget()
         MusicRecognitionLiveActivity()
         TransferLiveActivity()
-        KickLiveWidget()
     }
 }

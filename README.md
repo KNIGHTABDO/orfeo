@@ -236,7 +236,6 @@ Apple Music-style **beat-matched transitions**, planned on your server and playe
 - **Widgets:**
   - Now Playing, Recently Played and Favorites
   - Lock Screen widgets
-  - a Kick Live widget
   - **Control Center** controls: Play/Pause, Love, Shuffle Library and Recognize Music
 - **Live Activities and notifications** for song recognition, download progress, imports and Knight's replies.
 - **Siri and Shortcuts** through App Intents, including hands-free requests in the car. **Home Screen quick actions:** Resume, Streamora, Shuffle Favorites, Recognize Song and Downloads.
@@ -404,7 +403,6 @@ Orfeo/
   UI/               Background, DesignSystem, Shell, Home, Search, Library, Detail, Player, YouTube,
                     Recognition, Knight, Settings, Onboarding, Intro, Interaction
 OrfeoWidgets/       widgets, Control Center, Live Activities (Shared/ also compiles into the app)
-KickLiveWidget/     Kick live-status widget
 OrfeoBroadcast/     broadcast upload extension (Listen to This Device)
 OrfeoUITests/       UI audit tests (CI only)
 server/             automix, orfeo-artwork, orfeo-brain, cloud, always-on

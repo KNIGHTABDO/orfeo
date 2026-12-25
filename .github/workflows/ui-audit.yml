@@ -46,7 +46,7 @@ jobs:
           echo "screens=$S" >> "$GITHUB_OUTPUT"
           D='[{"label":"iphone-17-pro","match":"^iPhone 17 Pro$"},{"label":"ipad-pro-13","match":"^iPad Pro 13"}'
           case "$COMMIT_MESSAGE" in *"[audit-quick"*) INPUT_QUICK=true ;; esac
-          [ "$INPUT_QUICK" = true ] || D="$D"',{"label":"iphone-17-pro-max","match":"^iPhone 17 Pro Max$"},{"label":"iphone-small","match":"^iPhone (16e|17e|Air)$"},{"label":"ipad-mini","match":"^iPad mini"},{"label":"ipad-air-11","match":"^iPad Air 11"}'
+          [ "$INPUT_QUICK" = true ] || D="$D"',{"label":"iphone-17-pro-max","match":"^iPhone 17 Pro Max$"},{"label":"iphone-small","match":"^iPhone (16e|17e)$"},{"label":"ipad-mini","match":"^iPad mini"},{"label":"ipad-air-11","match":"^iPad Air 11"}'
           echo "devices=$D]" >> "$GITHUB_OUTPUT"
 
       - name: Select newest Xcode

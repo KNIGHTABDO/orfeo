@@ -186,7 +186,8 @@ final class SearchSession {
 
     private func store(_ snapshot: Snapshot) {
         displayed[snapshot.query.source] = snapshot
-        storeInCache(snapshot)
+        // The library is searched locally and changes under us (imports, syncs, hearts): only YouTube is cached.
+        if snapshot.query.source == .youTube { storeInCache(snapshot) }
     }
 
     private func storeInCache(_ snapshot: Snapshot) {

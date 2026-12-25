@@ -457,7 +457,7 @@ The in-app updater in Settings → About reads the same release.
 
 ## Privacy
 
-- **No analytics and no tracking.** The app talks to the servers you configure; to YouTube, LRCLIB and artwork.m8tec.top for music; to GitHub for update checks and YouTube settings; and to Streamora's own services for movies. Discord and Kick are contacted only if you use those features. Song recognition clips go to your AutoMix server, which forwards them to Shazam.
+- **No analytics and no tracking.** The app talks to the servers you configure; to YouTube, LRCLIB and artwork.m8tec.top for music; to GitHub for update checks and YouTube settings; and to Streamora's own services for movies. Discord is contacted only if you use that feature. Song recognition clips go to your AutoMix server, which forwards them to Shazam.
 - **Passwords** are kept in the iOS Keychain. Backups go to **your own** Navidrome account.
 - **Streamora** keeps its data in your Google Drive (`drive.file` scope). **Settings → Streamora → Sign Out of Streamora** clears it from this device only.
 

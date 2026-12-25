@@ -123,7 +123,7 @@ const EFFECTS = {
   },
   lightSweep(ctx, t, l) {
     const W = ctx.canvas.width, H = ctx.canvas.height, k = (cyc(l) * t / S.loop) % 1;
-    const x = -W + k * 3 * W, g = ctx.createLinearGradient(x, 0, x + W, H);
+    const x = (2 * k - 1) * (W * W + H * H) / W, g = ctx.createLinearGradient(x, 0, x + W, H);
     const a = l.params?.strength ?? 0.15;
     g.addColorStop(0, 'transparent'); g.addColorStop(0.5, hexA(l.params?.color || '#ffffff', a)); g.addColorStop(1, 'transparent');
     ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);

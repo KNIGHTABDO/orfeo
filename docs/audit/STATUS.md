@@ -18,12 +18,14 @@ anything about where secrets are, goes in `.recovery/audit-private/` on the PC (
 - [x] Main pushed (`031c65e`), iOS build and playback tests green
 - [x] 62 merged branches deleted on GitHub. Left: `main`, `desktop/foundation`. Three local branches stay because they are open in worktree folders (`orfeo-perf-opus`, `orfeo-render-engine`, `docs-refresh`).
 - [x] Server: cookies fix deployed, `orfeo-dashboard` rebuilt (old files in `~/deploy-backup-20261225-dashboard`, old image `cloud-orfeo-dashboard:pre-20261225`). Studio login page loads (not checked past the login), stored cookies load in yt-dlp, Knight added a test song in 23 s and it was removed again.
-      Not deployed on purpose: `scene.html` in main has two older fixes the server lost on Dec 23 (see report).
+      Later correction (agent 4): the server's `scene.html` also had a light-sweep fix that was never in git; it is in main now. The server still lacks main's `iterRect` helper (not deployed, no job needs it today).
 
 ## Phase 2: audit
-- [ ] Round 1: agents 1 to 4, each in `docs/audit/agent-N.md`. Audited commit: main at `031c65e` (app and server code).
-- [ ] Round 2: each agent tries to disprove another's Critical and High bugs (1→2, 2→3, 3→4, 4→1), then its weakest area again
-- [ ] More rounds until almost nothing new
+Two rounds maximum per agent (the user's decision, 2026-12-25). Audited code: main at `031c65e`.
+- [ ] Round 1: every agent reads its whole area. Done: agents 1, 3, 4.
+- [ ] Round 2 (last): weak spots, plus trying to disprove another agent's Critical and High bugs (1 checks 2, 2 checks 3, 3 checks 4, 4 checks 1). Done: agent 1 (agent 2 had no High bugs yet, so the lead checks agent 2's). Done: agent 3. Running: agent 4.
 
 ## Phase 3
+Lead's own checks so far (code read line by line): A1-01, A1-02, A1-03, A1-18, A1-19, A3-02, A3-05, A3-06, A3-07, A3-08, A3-09, A3-10 are real. A3-01 needs a correction (covers are also in a private GitHub vault, by hand, Dec 23).
+Test leftovers to remove after the last agent stops: playlist "audit-a3 mix", artwork jobs 395-397 (Carefree, Monkeys Spinning Monkeys, Sneaky Snitch) and their covers.
 - [ ] Lead checks every Critical and High bug, removes duplicates, writes `REPORT.md`

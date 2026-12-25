@@ -28,6 +28,8 @@ actor AnimatedArtworkStore {
         var eagerUntil: Date?
         var artistChecked: Bool?
         var lastUsed: Date?
+        /// Every source really answered "none". Earlier builds also wrote a miss when a download broke off.
+        var missConfirmed: Bool?
     }
 
     static let retryInterval: TimeInterval = 7 * 24 * 3600
@@ -118,7 +120,9 @@ actor AnimatedArtworkStore {
             return hit
         }
         if let entry = index[request.albumId] {
-            if !entry.found, let retry = entry.retryAfter, retry > Date() { return nil }
+            if !entry.found, entry.missConfirmed == true, let retry = entry.retryAfter, retry > Date() {
+                guard allowDownload, await isNewlyPublished(request.albumId, entry) else { return nil }
+            }
             // Switched off, not gone: looking again would replace the entry.
             if entry.found, entry.source == "orfeo", !OrfeoArtworkSource.isEnabled { return nil }
         }
@@ -129,6 +133,16 @@ actor AnimatedArtworkStore {
         let result = await task.value
         inflight[request.albumId] = nil
         return result
+    }
+
+    /// A new song's art is often made minutes after its first play: one small question to the server, at most every
+    /// ten minutes, between the full lookups.
+    private func isNewlyPublished(_ albumId: String, _ entry: Entry) async -> Bool {
+        guard OrfeoArtworkSource.isActive,
+              Date().timeIntervalSince(entry.validatedAt ?? entry.checkedAt) > 600 else { return false }
+        markValidated(albumId)
+        if case .published = await OrfeoArtworkSource.probe(albumId: albumId) { return true }
+        return false
     }
 
     /// New art was ordered or chosen: look at once, and keep looking often for an hour while it is being made.
@@ -281,6 +295,23 @@ actor AnimatedArtworkStore {
     private func fetch(_ r: AnimatedArtworkRequest) async -> AnimatedArtwork? {
         // A lookup that could not be made leaves no miss behind, but the other sources are still asked.
         var uncertain = false
+        // The server first: it only makes art for albums Apple has none for, or when the user asked for it.
+        switch await OrfeoArtworkSource.fetch(
+            albumId: r.albumId, square: fileURL(r.albumId, "square"), tall: fileURL(r.albumId, "tall")) {
+        case .published(let tall, let tallFailed, let etag):
+            if !tall { try? FileManager.default.removeItem(at: fileURL(r.albumId, "tall")) }
+            removeCrops(r.albumId)
+            record(r.albumId, Entry(found: true, square: true, tall: tall, source: "orfeo", checkedAt: Date(),
+                                    etag: etag, tallPending: tallFailed))
+            announce(r.albumId)
+            trim()
+            return cached(albumId: r.albumId)
+        case .failed:
+            uncertain = true
+        case .none:
+            break
+        }
+
         switch await appleSearch(r) {
         case .transient:
             log.info("m8tec lookup transient failure for \(r.albumId, privacy: .public)")
@@ -312,22 +343,6 @@ actor AnimatedArtworkStore {
             break
         }
 
-        switch await OrfeoArtworkSource.fetch(
-            albumId: r.albumId, square: fileURL(r.albumId, "square"), tall: fileURL(r.albumId, "tall")) {
-        case .published(let tall, let tallFailed, let etag):
-            if !tall { try? FileManager.default.removeItem(at: fileURL(r.albumId, "tall")) }
-            removeCrops(r.albumId)
-            record(r.albumId, Entry(found: true, square: true, tall: tall, source: "orfeo", checkedAt: Date(),
-                                    etag: etag, tallPending: tallFailed))
-            announce(r.albumId)
-            trim()
-            return cached(albumId: r.albumId)
-        case .failed:
-            uncertain = true
-        case .none:
-            break
-        }
-
         switch await convertAnimatedCover(r) {
         case .converted:
             try? FileManager.default.removeItem(at: fileURL(r.albumId, "tall"))
@@ -342,7 +357,8 @@ actor AnimatedArtworkStore {
             delete(albumId: r.albumId)
             record(r.albumId, Entry(found: false, square: false, tall: false, source: nil, checkedAt: Date(),
                                     retryAfter: Date().addingTimeInterval(
-                                        OrfeoArtworkSource.isActive ? OrfeoArtworkSource.retryInterval : Self.retryInterval)))
+                                        OrfeoArtworkSource.isActive ? OrfeoArtworkSource.retryInterval : Self.retryInterval),
+                                    missConfirmed: true))
             return nil
         case .failed:
             return nil

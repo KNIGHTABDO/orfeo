@@ -39,8 +39,10 @@ export async function m8tecLookup(artist, album) {
     try {
       const url = `${BASE}?artist=${encodeURIComponent(a)}&album=${encodeURIComponent(name)}`;
       const res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
-      if (res.status >= 500) { sawError = true; continue; }
-      if (!res.ok) continue;
+      if (!res.ok) {
+        if (res.status !== 404 && res.status !== 400) sawError = true;     // a rate limit is not "no art"
+        continue;
+      }
       const body = await res.json().catch(() => ({}));
       if ((body.url || body.url_tall) && sameArtist(artist, body.artist)) return 'hit';
     } catch { sawError = true; }

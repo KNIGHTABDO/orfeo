@@ -312,7 +312,9 @@ export function createServer({ queue, worker, colab }) {
     const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes', ETag: etag,
       'Cache-Control': 'public, max-age=300', 'Last-Modified': st.mtime.toUTCString() };
     if (req.headers['if-none-match'] === etag) { res.writeHead(304, headers); return res.end(); }
-    const range = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
+    // A download that continues after a break must not join two different clips.
+    const same = !req.headers['if-range'] || [etag, headers['Last-Modified']].includes(req.headers['if-range']);
+    const range = same && /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
     if (range && (range[1] || range[2])) {
       let start = range[1] ? Number(range[1]) : st.size - Number(range[2]);
       let end = range[1] && range[2] ? Math.min(Number(range[2]), st.size - 1) : st.size - 1;

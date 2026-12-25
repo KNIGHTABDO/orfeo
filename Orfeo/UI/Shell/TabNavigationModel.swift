@@ -6,28 +6,29 @@ final class TabNavigationModel {
     var home = NavigationPath()
     var search = NavigationPath()
     var settings = NavigationPath()
-    var library = NavigationPath()
+    // The library stacks are typed so an open page can be carried across a size-class change.
+    var library: [Route] = []
     var knight = NavigationPath()
 
     // Section tabs on iPad (UIState.Tab.section(route))
-    var artists = NavigationPath()
-    var albums = NavigationPath()
-    var songs = NavigationPath()
-    var favoriteArtists = NavigationPath()
-    var favoriteAlbums = NavigationPath()
-    var favoriteSongs = NavigationPath()
-    var downloaded = NavigationPath()
-    var radioStations = NavigationPath()
-    var replay = NavigationPath()
-    var genres = NavigationPath()
-    var playlists = NavigationPath()
-    var recentlyPlayed = NavigationPath()
-    var recentlyAdded = NavigationPath()
-    var frequentlyPlayed = NavigationPath()
-    var random = NavigationPath()
-    var youTubeDiscover = NavigationPath()
+    var artists: [Route] = []
+    var albums: [Route] = []
+    var songs: [Route] = []
+    var favoriteArtists: [Route] = []
+    var favoriteAlbums: [Route] = []
+    var favoriteSongs: [Route] = []
+    var downloaded: [Route] = []
+    var radioStations: [Route] = []
+    var replay: [Route] = []
+    var genres: [Route] = []
+    var playlists: [Route] = []
+    var recentlyPlayed: [Route] = []
+    var recentlyAdded: [Route] = []
+    var frequentlyPlayed: [Route] = []
+    var random: [Route] = []
+    var youTubeDiscover: [Route] = []
 
-    func binding(for route: Route) -> Binding<NavigationPath> {
+    func binding(for route: Route) -> Binding<[Route]> {
         switch route {
         case .artists:
             return Binding(get: { self.artists }, set: { self.artists = $0 })

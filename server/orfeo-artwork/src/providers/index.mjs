@@ -1,6 +1,7 @@
 // The provider ladder. A layer climbs down: the plan's preferred provider first, then the others that can make
 // its kind, with every usable account of each, and the code rung last (it always works). The failure class
 // decides each next move (src/classify.mjs).
+import fs from 'node:fs';
 import { config } from '../config.mjs';
 import { classify } from '../classify.mjs';
 import { logger } from '../log.mjs';
@@ -26,6 +27,12 @@ export function ladderFor(kind, preferred) {
   return [...first.filter((p) => p !== code), ...rest, code];
 }
 
+/** Every rung but `code` runs on kapi: without that program it is not there at all. */
+export const installed = (p) => p === code || fs.existsSync(config.kapi);
+
+/** Whether anything but the code rung can make this kind of layer on this machine. */
+export const canMake = (kind) => ladderFor(kind).some((p) => p !== code && installed(p));
+
 /** A policy refusal is never resent as is: drop the reference image, names and quoted text. */
 export function safePrompt(prompt) {
   const cleaned = String(prompt).replace(/["“”'‘’][^"“”'‘’]{0,80}["“”'‘’]/g, '').replace(/\bby(\s+[A-Z][\w.&']*)+/g, '')
@@ -42,7 +49,7 @@ export async function makeLayer({ queue, health, jobId, layer, reference, outFil
   for (const p of ladderFor(layer.kind, layer.provider)) {
     // The tall stage must be a real picture: a code stand-in is an opaque cover drawn over every effect.
     if (p === code && layer.stage) break;
-    if (p !== code && !health.providerUp(p.name)) continue;
+    if (!installed(p) || (p !== code && !health.providerUp(p.name))) continue;
     let leaveProvider = false;
     for (const account of p.accounts()) {
       if (leaveProvider) break;

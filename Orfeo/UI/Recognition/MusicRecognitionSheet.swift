@@ -14,6 +14,7 @@ struct MusicRecognitionSheet: View {
     @Environment(PlayerEngine.self) private var player
     @Environment(UIState.self) private var ui
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var isPulsing = false
     @State private var localMatch: Song?
     @State private var isResolvingLocal = false
@@ -76,7 +77,6 @@ struct MusicRecognitionSheet: View {
         .presentationDragIndicator(.visible)
         .presentationCornerRadius(Theme.Radius.hero)
         .onAppear {
-            isPulsing = true
             if savedTrack == nil, ui.recognitionShouldStart || app.shazam.state == .idle {
                 ui.recognitionShouldStart = false
                 app.shazam.startListening()
@@ -141,7 +141,11 @@ struct MusicRecognitionSheet: View {
                     .font(.system(size: 52, weight: .bold))
                     .foregroundStyle(.white)
             }
-            .animation(.easeInOut(duration: 1.2).repeatForever(autoreverses: true), value: isPulsing)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 1.2).repeatForever(autoreverses: true),
+                       value: isPulsing)
+            // These rings are rebuilt on every new attempt, so they start their own pulse.
+            .onAppear { isPulsing = !reduceMotion }
+            .onDisappear { isPulsing = false }
 
             VStack(spacing: 8) {
                 Text("Listening for Music…")

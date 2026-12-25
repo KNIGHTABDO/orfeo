@@ -124,8 +124,11 @@ struct ArtistsView: View {
                 EmptyView()
             }
             .opacity(0)
+            .accessibilityHidden(true)      // the row itself is the element
 
             ArtistRow(artist: artist)
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(.isButton)
                 .padding(.vertical, 4)
                 // Keeps the chevron out from under the trailing A–Z index.
                 .padding(.trailing, clearsScrubber ? 24 : 0)

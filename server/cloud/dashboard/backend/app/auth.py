@@ -53,7 +53,19 @@ def verify_session_token(token: str | None) -> bool:
         exp = int(payload.split(":", 1)[0])
     except ValueError:
         return False
-    return exp > int(time.time())
+    return exp > int(time.time()) and exp - SESSION_TTL >= _signed_out_at()
+
+
+def _signed_out_file():
+    return config.DASHBOARD_DATA / "signed_out_at"
+
+
+def _signed_out_at() -> int:
+    """Sessions issued before the last sign-out are dead, so a copied cookie does not survive it."""
+    try:
+        return int(_signed_out_file().read_text())
+    except (OSError, ValueError):
+        return 0
 
 
 def require_auth(request: Request) -> None:
@@ -111,6 +123,8 @@ def login(body: LoginBody, request: Request, response: Response):
 
 
 @router.post("/logout")
-def logout(response: Response):
+def logout(request: Request, response: Response):
+    if verify_session_token(request.cookies.get(COOKIE_NAME)):
+        _signed_out_file().write_text(str(int(time.time()) + 1))
     response.delete_cookie(key=COOKIE_NAME, path="/")
     return {"ok": True}

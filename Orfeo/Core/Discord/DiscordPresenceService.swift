@@ -28,7 +28,9 @@ final class DiscordPresenceService {
         self.app = app
         self.player = app.player
 
-        player?.onSeekFinished = { [weak self] _ in
+        let previous = player?.onSeekFinished       // the widgets follow seeks too
+        player?.onSeekFinished = { [weak self] time in
+            previous?(time)
             self?.update()
         }
 

@@ -13,12 +13,12 @@ struct ShellBannersPresenter: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .onAppear { ToastWindow.shared.install(ui: ui) }
+            .background { WindowSceneReader { ToastWindow.shared.install(ui: ui, in: $0) } }
             .overlay(alignment: .top) {
                 if isActive {
                     VStack(spacing: 8) {
                         if let job = imports.visibleJob {
-                            ImportProgressPill(job: job) {
+                            ImportProgressPill(job: job, stage: imports.visibleStage) {
                                 if let song = job.importedSong, job.state == .done {
                                     player.play([song], startAt: 0, shuffle: false)
                                     ui.isPlayerPresented = true
@@ -72,6 +72,7 @@ struct ShellBannersPresenter: ViewModifier {
 /// Live status of the current "Add to Navidrome" job; tapping it opens the Knight conversation doing the work.
 private struct ImportProgressPill: View {
     let job: NavidromeImportCenter.Job
+    let stage: String
     let open: () -> Void
 
     var body: some View {
@@ -85,7 +86,7 @@ private struct ImportProgressPill: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.label)
                         .lineLimit(1)
-                    Text(job.stage)
+                    Text(stage)
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.secondaryLabel)
                         .lineLimit(1)

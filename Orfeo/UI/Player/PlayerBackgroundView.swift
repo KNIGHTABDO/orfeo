@@ -40,6 +40,14 @@ struct PlayerBackgroundView: View {
 
             if let animated = usesProvidedArtwork ? providedArtwork : animatedArtwork {
                 let videoURL = isTall ? (animated.tallVideoURL ?? animated.squareVideoURL) : animated.squareVideoURL
+                // The still cover, under the clip until it draws (and for good when it can't).
+                VStack(spacing: 0) {
+                    ArtworkView(coverArt: song?.coverArt, pointSize: 600, cornerRadius: 0, fillsContainer: true)
+                        .aspectRatio(1, contentMode: .fit)
+                    Spacer(minLength: 0)
+                }
+                .ignoresSafeArea()
+                .accessibilityHidden(true)
                 // AVPlayerLayer already aspect-fills; a SwiftUI .fill here makes the 3:4 video
                 // report a size wider than the phone and drags the whole player layout off-screen.
                 AnimatedArtworkView(url: videoURL)

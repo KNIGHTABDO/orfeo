@@ -5,7 +5,7 @@ import WidgetKit
 private let brandRed = Color(red: 250 / 255, green: 45 / 255, blue: 72 / 255)
 
 public struct MusicRecognitionLiveActivity: Widget {
-    private let appGroupIdentifier = "group.com.knightabdo.knightmusic"
+    private var appGroupIdentifier: String { OrfeoAppGroup.identifier }
 
     public init() {}
 

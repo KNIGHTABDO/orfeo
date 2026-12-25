@@ -392,4 +392,5 @@ final class LibraryDatabase: @unchecked Sendable {
 
 extension SyncKey {
     static let lastFullLibrarySync = "lastFullLibrarySync"
+    static let songSweepCandidate = "songSweepCandidate"
 }

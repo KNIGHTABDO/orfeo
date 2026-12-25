@@ -117,6 +117,9 @@ struct FullPlayerView: View {
             .sheet(isPresented: $isShowingSettings) {
                 PlaybackSettingsSheet()
             }
+            .onChange(of: player.currentSong?.userRating) { _, rating in
+                currentRating = rating ?? 0
+            }
             .task(id: player.currentSong?.id) {
                 if let song = player.currentSong {
                     currentRating = song.userRating ?? 0

@@ -72,11 +72,12 @@ export function ImportView() {
     try {
       const fd = new FormData();
       Array.from(files).forEach((f) => fd.append('files', f));
-      const res = await api<{ uploaded: { filename: string }[] }>('/api/import/upload', {
+      const res = await api<{ uploaded: { filename: string }[]; skipped: string[] }>('/api/import/upload', {
         method: 'POST',
         body: fd,
       });
-      setNotice({ kind: 'ok', text: `Uploaded ${res.uploaded.length} file(s). Scan triggered.` });
+      const kept = res.skipped.length ? ` Already there, not replaced: ${res.skipped.join(', ')}.` : '';
+      setNotice({ kind: 'ok', text: `Uploaded ${res.uploaded.length} file(s). Scan triggered.${kept}` });
       await load();
     } catch (err) {
       setNotice({ kind: 'err', text: (err as Error).message });

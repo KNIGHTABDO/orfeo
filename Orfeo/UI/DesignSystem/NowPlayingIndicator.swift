@@ -6,12 +6,15 @@ struct NowPlayingIndicator: View {
     var color: Color? = nil
     var size: CGFloat = 16
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private let speeds: [Double] = [5.1, 6.7, 4.3, 7.4]
     private let phases: [Double] = [0, 1.3, 2.4, 0.7]
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isAnimating)) { context in
-            let t = context.date.timeIntervalSinceReferenceDate
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isAnimating || reduceMotion)) { context in
+            // With Reduce Motion the bars stand still at different heights.
+            let t = reduceMotion ? 0.6 : context.date.timeIntervalSinceReferenceDate
             HStack(alignment: .bottom, spacing: size * 0.12) {
                 ForEach(0..<4, id: \.self) { i in
                     let level = isAnimating ? 0.25 + 0.75 * abs(sin(t * speeds[i] * 0.5 + phases[i])) : 0.2

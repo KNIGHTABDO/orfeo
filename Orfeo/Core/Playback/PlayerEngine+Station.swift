@@ -32,13 +32,13 @@ extension PlayerEngine {
         stationSeed = song
         let entry = order.first?.id
         let task = Task {
-            let picks = await stationSongs(after: song, excluding: [song.id, first.id])
+            let picks = await stationSongsRetrying(after: song, excluding: [song.id, first.id])
             guard !Task.isCancelled else { return }
             stationRefillTask = nil
             guard stationSeed?.id == song.id, order.first?.id == entry else { return }
             let known = Set(order.map(\.song.id))
             let fresh = picks.filter { !known.contains($0.id) }
-            if picks.isEmpty, !song.isYouTube {
+            if picks.isEmpty {
                 report("No similar songs found for \(song.title).")
             } else if !fresh.isEmpty {
                 enqueue(fresh, next: false)
@@ -62,7 +62,7 @@ extension PlayerEngine {
             let seed = self.stationSeed
             let anchor = seed?.youTubeVideoId != nil && current.youTubeVideoId == nil ? seed ?? current : current
             let excluded = seed.map { known.union([$0.id]) } ?? known
-            let picks = await self.stationSongs(after: anchor, excluding: excluded)
+            let picks = await self.stationSongsRetrying(after: anchor, excluding: excluded)
             guard !Task.isCancelled else { return }
             self.stationRefillTask = nil
             guard self.autoRefillLowWater != nil, self.currentSong != nil, !picks.isEmpty else { return }
@@ -70,6 +70,14 @@ extension PlayerEngine {
             let fresh = picks.filter { !queued.contains($0.id) }
             if !fresh.isEmpty { self.enqueue(fresh, next: false) }
         }
+    }
+
+    /// One more try: a single failed request would otherwise end the radio after its first song.
+    private func stationSongsRetrying(after song: Song, excluding known: Set<String>) async -> [Song] {
+        let picks = await stationSongs(after: song, excluding: known)
+        guard picks.isEmpty else { return picks }
+        do { try await Task.sleep(for: .seconds(2)) } catch { return [] }
+        return await stationSongs(after: song, excluding: known)
     }
 
     private func stationSongs(after song: Song, excluding known: Set<String>) async -> [Song] {

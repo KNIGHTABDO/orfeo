@@ -17,6 +17,7 @@ def on_startup():
     init_db()
     backups.start_scheduler()
     recovery.resume_after_restart()
+    importer.resume_after_restart()
 
 
 @app.get("/api/health")

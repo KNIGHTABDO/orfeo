@@ -310,6 +310,7 @@ extension PlayerEngine {
         currentTime = startAt
         bufferedFraction = (p.resolved.kind == .streaming || p.resolved.kind == .radio) ? 0 : 1
         scrobbleBegun = false
+        scrobbler.loading(entry: p.entry.id, at: startAt)
         remote?.cancelSeeking()
         if let i = order.firstIndex(where: { $0.id == p.entry.id }) { currentIndex = i }
         if p.youtubeLoader != nil, playing { isBuffering = true }
@@ -685,9 +686,9 @@ extension PlayerEngine {
                 self.nowPlaying.updatePlayback(elapsed: self.elapsedNow(), rate: 0, state: .paused)
             }
         }
-        audioSession.onRouteLost = { [weak self] headphones in
+        audioSession.onRouteLost = { [weak self] external in
             guard let self else { return }
-            if !headphones || self.settings.keepPlayingOnHeadphoneDisconnect {
+            if !external || self.settings.keepPlayingOnHeadphoneDisconnect {
                 if self.playbackAllowed { self.resume() }
             } else {
                 PlaybackLog.logger.info("Audio route lost (disconnect): pausing playback")
@@ -743,7 +744,7 @@ extension PlayerEngine {
         logStartupProgress(tracked, position: t, now: now)
         if !scrobbleBegun, let song = currentSong, currentRadio == nil {
             scrobbleBegun = true
-            scrobbler.begin(song)
+            scrobbler.begin(song, entry: tracked.entry.id)
         }
         scrobbler.addPlayed(delta)
         if now - lastPositionSave > 10 { savePositionNow() }
@@ -925,7 +926,8 @@ extension PlayerEngine {
             p.bufferingStartedAt = p.bufferingStartedAt ?? ProcessInfo.processInfo.systemUptime
             nowPlaying.updatePlayback(elapsed: position, rate: 0)
         }
-        watchdog.recordFailure(p, position: position, message: message, kind: kind, engine: self)
+        watchdog.recordFailure(p, position: position, message: message, kind: kind,
+                               connectivity: PlaybackWatchdog.isConnectivity(error), engine: self)
     }
 
     private func waitForPlayableSource(immediate: Bool) {

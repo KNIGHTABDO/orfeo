@@ -167,7 +167,7 @@ final class PlayerEngine {
     @ObservationIgnored let audioSession = AudioSessionController(session: .sharedInstance())
     @ObservationIgnored var remote: RemoteCommands?
     @ObservationIgnored let queueStore = PlayQueueStore()
-    @ObservationIgnored var onStarChanged: ((_ songId: String, _ starred: Bool) -> Void)?
+    @ObservationIgnored var setFavorite: (@MainActor (_ songId: String, _ starred: Bool) async throws -> Void)?
     @ObservationIgnored var onSeekFinished: ((TimeInterval) -> Void)?
 
     // MARK: Internals (internal access: used by extensions in other files)
@@ -237,6 +237,8 @@ final class PlayerEngine {
     func beginPlayback(startingAt intent: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         pendingStartup = PlaybackStartupTiming(intent: intent)
         userWantsPlaying = true
+        // iOS does not promise an "ended" for every interruption: asking for music ends it.
+        isInterrupted = false
         interruptionPreventsResume = false
         lastPlaybackStartedAt = ProcessInfo.processInfo.systemUptime
         DuetMedia.shared.musicStartedPlaying()
@@ -630,7 +632,7 @@ final class PlayerEngine {
         if let session = mixSession { cancelMix(reprepare: session.phase != .planned) }
         if mixTail != nil { settleAutoMix(keepIncoming: true) }
         guard let target = nextExplicitIndex() else {
-            finishQueue()
+            if let pending = stationRefillTask { nextAfterRefill(pending) } else { finishQueue() }
             return
         }
         selectForPlayback(order[target])
@@ -648,17 +650,32 @@ final class PlayerEngine {
         load(index: target, autoplay: true)
     }
 
+    /// Next pressed before a new station's songs arrived: move on once they are in the queue.
+    private func nextAfterRefill(_ pending: Task<Void, Never>) {
+        let entry = currentEntry?.id
+        Task { [weak self] in
+            await pending.value
+            guard let self, self.currentEntry?.id == entry, self.stationRefillTask == nil else { return }
+            if self.nextExplicitIndex() == nil { self.finishQueue() } else { self.next() }
+        }
+    }
+
     func previous() {
         guard !order.isEmpty, currentRadio == nil else { return }
         let intent = ProcessInfo.processInfo.systemUptime
         remote?.cancelSeeking()
-        if mixSession != nil { cancelMix(reprepare: false) }
+        let hadMix = mixSession != nil
+        if hadMix { cancelMix(reprepare: false) }
         if mixTail != nil { settleAutoMix(keepIncoming: true) }
-        if elapsedNow() > 3 || (currentIndex == 0 && repeatMode != .all) {
+        // Nearest first. Without a playable earlier song (offline) the current one starts over.
+        var earlier = Array((0..<min(currentIndex, order.count)).reversed())
+        if repeatMode == .all { earlier += order.indices.filter { $0 > currentIndex }.reversed() }
+        let target = earlier.first { isPlayable(order[$0].song) }
+        guard elapsedNow() <= 3, let target else {
             seek(to: 0)
+            if hadMix { prepareNext() }     // cancelling the blend dropped the prepared successor
             return
         }
-        let target = currentIndex > 0 ? currentIndex - 1 : order.count - 1
         selectForPlayback(order[target])
         beginPlayback(startingAt: intent)
         load(index: target, autoplay: true, scanBackward: true)
@@ -728,21 +745,17 @@ final class PlayerEngine {
         refillStationIfNeeded()
     }
 
+    /// The library does the writing, so a sync running right now cannot flip the heart back.
     func toggleStarCurrent() {
-        guard let song = currentSong, currentRadio == nil, let server = services.server else { return }
+        guard let song = currentSong, currentRadio == nil, let setFavorite else { return }
         let starred = song.starred == nil
         updateCurrentSong { $0.starred = starred ? Date() : nil }
-        onStarChanged?(song.id, starred)
-        Task {
+        Task { @MainActor in
             do {
-                try await server.setStarred(songId: song.id, starred: starred)
+                try await setFavorite(song.id, starred)
             } catch {
-                PlaybackLog.logger.error("Star failed: \(error.localizedDescription)")
-                await MainActor.run {
-                    self.updateCurrentSong { $0.starred = starred ? nil : Date() }
-                    self.onStarChanged?(song.id, !starred)
-                    self.report("Couldn't update favorite: \(error.localizedDescription)")
-                }
+                // The library showed why and restored its row; only the player's copy is left to undo.
+                self.songStarChanged(songId: song.id, starred: !starred)
             }
         }
     }
@@ -751,6 +764,12 @@ final class PlayerEngine {
     func songStarChanged(songId: String, starred: Bool) {
         guard currentSong?.id == songId, (currentSong?.starred != nil) != starred else { return }
         updateCurrentSong { $0.starred = starred ? Date() : nil }
+    }
+
+    /// A rating made elsewhere (a song menu) reaches the stars and the menu checkmark of the current song.
+    func songRatingChanged(songId: String, rating: Int) {
+        guard currentSong?.id == songId else { return }
+        updateCurrentSong { $0.userRating = rating == 0 ? nil : rating }
     }
 
     private func updateCurrentSong(_ change: (inout Song) -> Void) {

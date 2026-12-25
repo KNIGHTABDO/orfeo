@@ -68,6 +68,7 @@ public struct WidgetSnapshot: Codable, Equatable, Sendable {
                abs(np1.elapsed - np2.elapsed) < 1.0 &&
                np1.artworkFilename == np2.artworkFilename &&
                np1.dominantColorHex == np2.dominantColorHex &&
+               np1.loops == np2.loops &&
                recentAlbums == other.recentAlbums &&
                newestAlbums == other.newestAlbums
     }
@@ -109,6 +110,8 @@ public struct WidgetNowPlaying: Codable, Equatable, Sendable {
     public var timestamp: Date
     public var artworkFilename: String?
     public var dominantColorHex: String?
+    /// Repeat one: the song starting over sends no news.
+    public var loops: Bool?
 
     public init(
         title: String,
@@ -120,7 +123,8 @@ public struct WidgetNowPlaying: Codable, Equatable, Sendable {
         elapsed: TimeInterval = 0,
         timestamp: Date = Date(),
         artworkFilename: String? = nil,
-        dominantColorHex: String? = nil
+        dominantColorHex: String? = nil,
+        loops: Bool? = nil
     ) {
         self.title = title
         self.artist = artist
@@ -132,6 +136,7 @@ public struct WidgetNowPlaying: Codable, Equatable, Sendable {
         self.timestamp = timestamp
         self.artworkFilename = artworkFilename
         self.dominantColorHex = dominantColorHex
+        self.loops = loops
     }
 }
 

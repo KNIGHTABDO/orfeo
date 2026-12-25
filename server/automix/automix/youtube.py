@@ -133,11 +133,11 @@ class YouTube:
 
     # MARK: Audio fallback
 
-    def _studio_audio(self, video_id: str, args: list[str]) -> subprocess.CompletedProcess:
-        # The Studio session is for admin playback only. Never let yt-dlp rewrite the original.
+    def _studio_audio(self, video_id: str, args: list[str], timeout: int = 90) -> subprocess.CompletedProcess:
+        # The Studio session is for admin playback and imports only. Never let yt-dlp rewrite the original.
         source = os.environ.get("AUTOMIX_YT_SESSION")
         if not source or not os.path.isfile(source):
-            return self._run(args, timeout=90)
+            return self._run(args, timeout=timeout)
         version = os.stat(source).st_mtime_ns
         with self.lock:
             previous, until = self.denied_until.get(video_id, (0, 0))
@@ -150,7 +150,7 @@ class YouTube:
                    "--socket-timeout", "10", "--retries", "1", "--extractor-retries", "1"]
             if provider := os.environ.get("AUTOMIX_YT_PROVIDER"):
                 cmd.extend(["--extractor-args", "youtubepot-bgutilhttp:base_url=" + provider])
-            result = subprocess.run(cmd + args, capture_output=True, text=True, timeout=90)
+            result = subprocess.run(cmd + args, capture_output=True, text=True, timeout=timeout)
         if result.returncode and "sign in" in result.stderr.lower():
             with self.lock:
                 now = time.monotonic()
@@ -216,7 +216,8 @@ class YouTube:
     def start_import(self, video_id: str, meta: dict, auth: dict) -> dict:
         with self.lock:
             job = self.imports.get(video_id)
-            if job and job["state"] in ("queued", "downloading", "done"):
+            if job and (job["state"] in ("queued", "downloading")
+                        or job["state"] == "done" and os.path.isfile(os.path.join(MUSIC_DIR, job["path"]))):
                 return job
             cutoff = time.time() - 86400
             for old_id in [i for i, j in self.imports.items()
@@ -248,7 +249,8 @@ class YouTube:
                         "--embed-thumbnail", "--convert-thumbnails", "jpg",
                         "--ppa", "ThumbnailsConvertor+ffmpeg_o:-c:v mjpeg -vf crop=\"'if(gt(ih,iw),iw,ih)':'if(gt(iw,ih),ih,iw)'\"",
                         "-o", tmp, f"https://music.youtube.com/watch?v={video_id}"]
-                result = self._run(args, timeout=600)
+                # Imports are admin only, so they sign in like admin playback does.
+                result = self._studio_audio(video_id, args, timeout=600)
                 if result.returncode != 0 or not os.path.exists(tmp):
                     raise RuntimeError(result.stderr.strip()[-300:] or "yt-dlp failed")
                 # The app's names (from YouTube Music's song metadata) beat the video's title/channel.

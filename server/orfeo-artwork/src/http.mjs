@@ -9,10 +9,10 @@ import { isLocal, subsonicOk } from './auth.mjs';
 import { pauseReason } from './gentle.mjs';
 import { album as ndAlbum, albumFacts, albumsByPlays, extraAlbum } from './navidrome.mjs';
 import { planMany } from './director.mjs';
-import { referenceCover, palette } from './media.mjs';
-import { fallbackPlan, normalizePlan } from './planner.mjs';
-import { PROVIDER_NAMES } from './providers/index.mjs';
-import { albumDir, variantDir } from './pipeline.mjs';
+import { palette } from './media.mjs';
+import { fallbackPlan, normalizePlan, isFallback } from './planner.mjs';
+import { PROVIDERS, installed } from './providers/index.mjs';
+import { variantDir, albumReference } from './pipeline.mjs';
 import { knownApple, scanLibraryApple } from './watcher.mjs';
 
 const log = logger('http');
@@ -62,13 +62,15 @@ export function createServer({ queue, worker, colab }) {
     let state = 'none';
     if (pub) state = 'published';
     else if (latest) {
-      if (['failed', 'blocked'].includes(latest.state)) state = 'failed';
+      // A cover held for the owner's review is not coming by itself: the app must not wait for it.
+      if (['failed', 'blocked'].includes(latest.state) || latest.step === 'held for review') state = 'failed';
       else if (WORKING.includes(latest.state) || latest.lease_until > Date.now()) state = 'working';
       else state = 'queued';
     } else if (knownApple(queue, albumId)) state = 'apple';
     const enc = encodeURIComponent(albumId);
     return {
       albumId, state, job: jobJson(latest),
+      publishedJobId: pub ? `job_${pub.id}` : null,      // the variant in use; `job` is the newest one
       files: pub ? { square: `/artwork/${enc}/square.mp4`, tall: `/artwork/${enc}/tall.mp4`, poster: `/artwork/${enc}/poster.jpg` } : null,
       variants: jobs.map(jobJson),
     };
@@ -102,7 +104,8 @@ export function createServer({ queue, worker, colab }) {
         counts: { ...c, working: WORKING.reduce((n, s) => n + (c[s] || 0), 0) },
         current: activeList.map((j) => jobJson(queue.jobById(j.id))).filter(Boolean),
         workerConcurrency: config.workerConcurrency,
-        providers: PROVIDER_NAMES.filter((n) => n !== 'chatgpt' || config.chatgpt).map((n) => worker.health.summary([n])[0]),
+        providers: PROVIDERS.filter((p) => installed(p) && (p.name !== 'chatgpt' || config.chatgpt))
+          .map((p) => worker.health.summary([p.name])[0]),
         flowCreditsToday: queue.creditsToday(),
         autoscan: config.autoscan,
         renderer: config.renderer,
@@ -118,8 +121,7 @@ export function createServer({ queue, worker, colab }) {
       const facts = albumFacts(b.albumId);
       if (!facts) throw new HttpError(404, `no album with id ${b.albumId}`);
       if (!facts.cover) throw new HttpError(422, 'the album has no cover image');
-      const ref = path.join(albumDir(b.albumId), 'refs', 'cover.jpg');
-      if (!fs.existsSync(ref)) await referenceCover(facts.cover.path, ref);
+      const ref = await albumReference(b.albumId, facts.cover.path);
       const colors = await palette(ref).catch(() => []);
       return { albumId: b.albumId, plan: normalizePlan(fallbackPlan(facts, colors, b.note || null), b.albumId) };
     }],
@@ -148,6 +150,23 @@ export function createServer({ queue, worker, colab }) {
       }
       return { started: rows.length > 0, albums: rows.length, skippedApple,
         note: 'plans arrive in the background; jobs appear as they are planned' };
+    }],
+
+    // Every album whose cover in use came from the built-in template gets a new variant planned by Knight. The old
+    // cover stays published until the new one is.
+    ['POST', /^\/jobs\/replan-fallbacks$/, () => {
+      const albums = [];
+      const ids = queue.q(`SELECT DISTINCT album_id FROM jobs WHERE state='published'`).all().map((r) => r.album_id);
+      for (const albumId of ids) {
+        const pub = queue.publishedJob(albumId);
+        let plan = null;
+        try { plan = JSON.parse(pub.plan); } catch {}
+        if (!isFallback(plan) || !['published', 'failed', 'blocked'].includes(queue.latest(albumId).state)) continue;
+        queue.redo({ albumId, album: pub.album, artist: pub.artist, priority: 0, source: 'replan' });
+        albums.push({ id: albumId, album: pub.album, artist: pub.artist });
+      }
+      worker.wake?.();
+      return { queued: albums.length, albums };
     }],
 
     ['GET', /^\/scan-apple$/, () => scanState],
@@ -256,8 +275,7 @@ export function createServer({ queue, worker, colab }) {
       const prepared = await Promise.all(part.map(async ([id]) => {
         const facts = albumFacts(id);
         if (!facts?.cover) return null;
-        const ref = path.join(albumDir(id), 'refs', 'cover.jpg');
-        if (!fs.existsSync(ref)) await referenceCover(facts.cover.path, ref);
+        const ref = await albumReference(id, facts.cover.path);
         const colors = await palette(ref).catch(() => []);
         return { facts, coverRef: ref, colors };
       }));

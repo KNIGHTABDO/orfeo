@@ -13,11 +13,16 @@
 // Pairing, so the render token is never typed or pasted anywhere (open, no token):
 //   POST pair?worker=      -> {code, id}: the worker prints the code
 //   GET  pair/<id>         -> {state: pending} | {state: approved, token} (once)
-// Owner only (local or the local token): GET pair (pending codes), POST pair/approve?code=
+// Owner only (local or the local token): GET pair (pending codes and who asked), POST pair/approve?code=
+// Heartbeat of the script that rented a machine (open; the id is random and known only to the two of them):
+//   POST beat/<id>                            vast/rent.py, every 30 s
+//   GET  beat/<id>                            -> {age: seconds or null}: the worker stops when it goes quiet
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { config, renderToken } from './config.mjs';
 import { logger } from './log.mjs';
 import { variantDir } from './pipeline.mjs';
@@ -29,8 +34,12 @@ const STATIC = { 'worker.py': path.join(ROOT, 'colab/worker.py'), 'scene.html': 
 const OUTS = { 'square.mp4': 200 << 20, 'tall.mp4': 200 << 20, 'poster.jpg': 10 << 20 };
 const PENDING = ['new', 'concept', 'layers', 'compositing', 'rendering_remote', 'review', 'retry_later'];
 
-const OPEN = [/^GET \/render\/(worker\.py|scene\.html)$/, /^POST \/render\/pair$/, /^GET \/render\/pair\/[0-9a-f]{32}$/];
-const PAIR_MS = 15 * 60_000, PAIR_MAX = 5;
+const OPEN = [/^GET \/render\/(worker\.py|scene\.html)$/, /^POST \/render\/pair$/, /^GET \/render\/pair\/[0-9a-f]{32}$/,
+  /^(GET|POST) \/render\/beat\/[0-9a-f]{32}$/];
+const PAIR_MS = 15 * 60_000, PAIR_MAX = 20, PAIR_PER_ADDRESS = 2, BEAT_MAX = 100;
+
+/** The proxy appends the address it saw, so the last entry is the one a caller cannot make up. */
+const addressOf = (req) => String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',').at(-1).trim();
 
 class RemoteError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
 
@@ -56,6 +65,7 @@ export function taskJson(task, job) {
 export function createRemote({ queue, onWake = () => {} }) {
   const pairs = new Map();   // id -> {code, worker, approved, until}; in memory: a restart just asks for a new code
   const etagCache = new Map(); // file -> { mtimeMs, size, etag }
+  const beats = new Map();     // id -> time of the last beat, oldest first
   const prune = () => { for (const [id, p] of pairs) if (p.until < Date.now()) pairs.delete(id); };
   const isOpen = (method, sub) => OPEN.some((re) => re.test(`${method} ${sub}`));
 
@@ -84,7 +94,9 @@ export function createRemote({ queue, onWake = () => {} }) {
 
   function pending() {
     const c = queue.counts();
-    return PENDING.reduce((n, s) => n + (c[s] || 0), 0);
+    // Covers waiting for the owner's review are not work: a rented machine must not wait for them.
+    const parked = queue.q(`SELECT COUNT(*) n FROM jobs WHERE state='review' AND step IN ('held for review','waiting for review')`).get().n;
+    return PENDING.reduce((n, s) => n + (c[s] || 0), 0) - parked;
   }
 
   function held(id, worker) {
@@ -101,16 +113,17 @@ export function createRemote({ queue, onWake = () => {} }) {
     if (!max) throw new RemoteError(400, 'unknown output file');
     const job = queue.jobById(task.job_id);
     fs.mkdirSync(variantDir(job), { recursive: true });
-    const file = tmp(job, name), out = fs.createWriteStream(file);
+    const file = tmp(job, name), part = `${file}.part`;
     let size = 0;
+    const limit = new Transform({ transform(c, _, done) {
+      size += c.length;
+      done(size > max ? new RemoteError(413, 'file too large') : null, c);
+    } });
     try {
-      for await (const c of req) {
-        size += c.length;
-        if (size > max) throw new RemoteError(413, 'file too large');
-        if (!out.write(c)) await new Promise((r) => out.once('drain', r));
-      }
-    } finally { await new Promise((r) => out.end(r)); }
-    if (size < 1000) throw new RemoteError(400, 'file too small');
+      await pipeline(req, limit, fs.createWriteStream(part));    // a disk error fails this request, not the process
+      if (size < 1000) throw new RemoteError(400, 'file too small');
+      fs.renameSync(part, file);
+    } finally { fs.rmSync(part, { force: true }); }
     return { ok: true, bytes: size };
   }
 
@@ -148,11 +161,15 @@ export function createRemote({ queue, onWake = () => {} }) {
     let m;
     if (req.method === 'POST' && sub === '/render/pair') {
       prune();
+      // One address cannot fill the list: its own oldest code makes room for its new one.
+      const from = addressOf(req);
+      const own = [...pairs].filter(([, p]) => p.from === from && !p.approved);
+      if (own.length >= PAIR_PER_ADDRESS) pairs.delete(own[0][0]);
       if (pairs.size >= PAIR_MAX) throw new RemoteError(429, 'too many pairing codes waiting');
       const id = crypto.randomBytes(16).toString('hex');
       const code = crypto.randomInt(0, 36 ** 6).toString(36).toUpperCase().padStart(6, '0');
-      pairs.set(id, { code, worker: worker || 'unnamed', approved: false, until: Date.now() + PAIR_MS });
-      log.info(`pairing code ${code} for ${worker}: approve with artworkctl pair ${code}`);
+      pairs.set(id, { code, worker: worker || 'unnamed', from, approved: false, until: Date.now() + PAIR_MS });
+      log.info(`pairing code ${code} for ${worker} at ${from}: approve with artworkctl pair ${code}`);
       return send(res, 200, { id, code, expiresIn: PAIR_MS / 1000 });
     }
     if (req.method === 'GET' && (m = /^\/render\/pair\/([0-9a-f]{32})$/.exec(sub))) {
@@ -166,13 +183,23 @@ export function createRemote({ queue, onWake = () => {} }) {
     if (sub === '/render/pair' || sub === '/render/pair/approve') {
       if (!admin) throw new RemoteError(403, 'owner only');
       prune();
-      if (req.method === 'GET') return send(res, 200, { pending: [...pairs.values()].filter((p) => !p.approved).map(({ code, worker }) => ({ code, worker })) });
+      if (req.method === 'GET') return send(res, 200, { pending: [...pairs.values()].filter((p) => !p.approved).map(({ code, worker, from }) => ({ code, worker, from })) });
       const code = String(url.searchParams.get('code') || '').toUpperCase();
       const p = [...pairs.values()].find((x) => x.code === code && !x.approved);
       if (!p) throw new RemoteError(404, 'no such code');
       p.approved = true;
       log.info(`pairing ${code} (${p.worker}) approved`);
       return send(res, 200, { ok: true, worker: p.worker });
+    }
+    if ((m = /^\/render\/beat\/([0-9a-f]{32})$/.exec(sub))) {
+      if (req.method === 'POST') {
+        beats.delete(m[1]);
+        beats.set(m[1], Date.now());
+        if (beats.size > BEAT_MAX) beats.delete(beats.keys().next().value);
+        return send(res, 200, { ok: true });
+      }
+      const at = beats.get(m[1]);
+      return send(res, 200, { age: at ? Math.round((Date.now() - at) / 1000) : null });
     }
     if (req.method === 'GET' && (m = /^\/render\/(worker\.py|scene\.html)$/.exec(sub))) {
       const file = STATIC[m[1]];

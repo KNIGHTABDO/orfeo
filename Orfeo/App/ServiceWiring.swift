@@ -141,14 +141,22 @@ extension AppModel {
             return .wifi
         }
 
-        player.onStarChanged = { [weak self] songId, starred in
+        player.setFavorite = { [weak self] songId, starred in
+            try await self?.library.setStarred(.song, id: songId, starred)
+        }
+
+        player.scrobbler.onPlayed = { [weak self] songId, date in
             Task { @MainActor [weak self] in
-                await self?.library.applyLocalStar(songId: songId, starred: starred)
+                await self?.library.markPlayed(songId: songId, at: date)
             }
         }
 
         library.onSongStarChanged = { [weak self] songId, starred in
             self?.player.songStarChanged(songId: songId, starred: starred)
+        }
+
+        library.onSongRatingChanged = { [weak self] songId, rating in
+            self?.player.songRatingChanged(songId: songId, rating: rating)
         }
 
         addSessionObserver { app in
@@ -183,7 +191,12 @@ extension AppModel {
             }
             app.player.servicesDidChange()
             app.updateAutoDownloads()
+            // Import watches cut off by a quit pick up again (and register for later foregrounds).
+            if app.client != nil { ArrivalWatcher.shared.resumePendingWatches() }
         }
+
+        playbackHold = PlaybackBackgroundHold(player: player)
+        KnightRunListener.shared.onFinished = { [weak self] in await self?.settleKnightWork() }
 
         observeSettings()
     }
@@ -229,5 +242,25 @@ extension AppModel {
                 self.observeSettings()
             }
         }
+    }
+
+    /// Knight finished something, maybe while the app was suspended or closed: read the answer, notify, and use the
+    /// time iOS gives (about 30 seconds) to see new songs arrive.
+    func settleKnightWork() async {
+        startIfNeeded()
+        let active = UIApplication.shared.applicationState == .active
+        await hermes.recoverRunningMessages(reconnecting: !active)
+        guard !active else { return }
+        for _ in 0..<50 where session != .ready {
+            if case .loggedOut = session, accounts.active == nil { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard session == .ready else { return }
+        NavidromeImportCenter.shared.resumePending(app: self)
+        ArrivalWatcher.shared.resumePendingWatches()
+        let deadline = Date().addingTimeInterval(18)
+        repeat {
+            try? await Task.sleep(for: .seconds(1))
+        } while Date() < deadline && (ArrivalWatcher.shared.isWatching || NavidromeImportCenter.shared.isConfirming)
     }
 }

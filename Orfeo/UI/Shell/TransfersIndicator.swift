@@ -12,9 +12,9 @@ struct TransferSummary {
     var cache: [CacheTransfer]
 
     init(downloads manager: DownloadManager, player: PlayerEngine) {
-        downloads = manager.statuses
-            .filter { $0.value.state == .queued || $0.value.state == .downloading }
-            .map { Download(id: $0.key, status: $0.value) }
+        // Only the running songs are read, so finished ones cost nothing while these progress.
+        downloads = manager.statuses.activeIds
+            .compactMap { id in manager.status(for: id).map { Download(id: id, status: $0) } }
             .sorted { ($0.status.state == .downloading ? 0 : 1, $0.id) < ($1.status.state == .downloading ? 0 : 1, $1.id) }
         let downloading = Set(downloads.map(\.id))
         cache = player.cacheTransfers.filter { !downloading.contains($0.songId) }
@@ -133,7 +133,7 @@ struct TransfersSheet: View {
 
     var body: some View {
         let summary = TransferSummary(downloads: downloads, player: player)
-        let issues = downloads.statuses.filter {
+        let issues = downloads.statuses.settled.filter {
             $0.value.state == .failed || $0.value.state == .needsRetry || $0.value.state == .recoveryBlocked
         }.sorted { $0.key < $1.key }
         let ids = summary.downloads.map(\.id) + summary.cache.map(\.songId) + issues.map(\.key)

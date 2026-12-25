@@ -74,6 +74,9 @@ export function RecoveryView() {
   };
 
   const syncNavidrome = async () => {
+    const question =
+      'Restore playlists and plays from the old phone data?\n\nMissing playlists are created and missing songs are added. Nothing is removed. Songs you took out of a playlist yourself come back.';
+    if (!window.confirm(question)) return;
     setBusy('sync');
     setNotice(null);
     try {
@@ -82,11 +85,13 @@ export function RecoveryView() {
         total_old_songs: number;
         playlists_created: number;
         playlists_updated: number;
+        playlists_failed: string[];
         plays_restored: number;
       }>('/api/recovery/sync-navidrome', { method: 'POST' });
+      const failed = res.playlists_failed.length ? ` Could not change: ${res.playlists_failed.join(', ')}.` : '';
       setNotice({
-        kind: 'ok',
-        text: `Synced ${res.matched_songs}/${res.total_old_songs} tracks, ${res.playlists_created + res.playlists_updated} playlists, and ${res.plays_restored} plays.`,
+        kind: failed ? 'warn' : 'ok',
+        text: `Synced ${res.matched_songs}/${res.total_old_songs} tracks, ${res.playlists_created + res.playlists_updated} playlists, and ${res.plays_restored} plays.${failed}`,
       });
       await load();
     } catch (e) {

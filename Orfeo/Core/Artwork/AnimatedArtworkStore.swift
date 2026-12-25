@@ -10,6 +10,8 @@ struct AnimatedArtworkRequest: Sendable {
 
 /// Disk index + download pipeline for animated artwork. Everything heavy happens here, off the main actor.
 /// Files: Caches/AnimatedArtwork/<albumId>-square.mp4 / -tall.mp4, index.json (lookup results incl. misses).
+/// A newer clip is written under a new name (`-square~2.mp4`) so a playing one is never overwritten; old
+/// versions are removed at the next launch.
 actor AnimatedArtworkStore {
     struct Entry: Codable {
         var found: Bool
@@ -18,14 +20,26 @@ actor AnimatedArtworkStore {
         var source: String?
         var checkedAt: Date
         var retryAfter: Date?
+        // All optional: index.json files written by earlier builds don't have them.
+        var version: Int?
+        var etag: String?
+        var validatedAt: Date?
+        var tallPending: Bool?
+        var eagerUntil: Date?
+        var artistChecked: Bool?
+        var lastUsed: Date?
     }
 
     static let retryInterval: TimeInterval = 7 * 24 * 3600
+    private static let sizeLimit: Int64 = 1_500_000_000
+    private static let day: TimeInterval = 24 * 3600
 
     private let directory: URL
     private var index: [String: Entry] = [:]
     private var indexLoaded = false
     private var inflight: [String: Task<AnimatedArtwork?, Never>] = [:]
+    private var revisiting: Set<String> = []
+    private var playable: Set<String> = []
     private let log = Logger(subsystem: "com.knightabdo.knightmusic", category: "animated-artwork")
 
     init() {
@@ -43,17 +57,27 @@ actor AnimatedArtworkStore {
 
     /// Files already on disk; no network, no Wi-Fi requirement.
     func cached(albumId: String) -> AnimatedArtwork? {
+        loadIndexIfNeeded()
+        if let entry = index[albumId] {
+            guard entry.found else { return nil }
+            if entry.source == "orfeo", !OrfeoArtworkSource.isEnabled { return nil }
+        }
         let square = fileURL(albumId, "square"), tall = fileURL(albumId, "tall")
         let hasSquare = FileManager.default.fileExists(atPath: square.path)
         let hasTall = FileManager.default.fileExists(atPath: tall.path)
+        guard hasSquare || hasTall else { return nil }
+        if var entry = index[albumId], Date().timeIntervalSince(entry.lastUsed ?? .distantPast) > Self.day {
+            entry.lastUsed = Date()
+            record(albumId, entry)
+        }
         if hasSquare { return AnimatedArtwork(squareVideoURL: square, tallVideoURL: hasTall ? tall : nil) }
-        if hasTall { return AnimatedArtwork(squareVideoURL: tall, tallVideoURL: tall) } // aspect-fill crops tall to square
-        return nil
+        return AnimatedArtwork(squareVideoURL: tall, tallVideoURL: tall) // aspect-fill crops tall to square
     }
 
     /// The clip for one lock-screen slot (`tall` = 3:4, else 1:1): the downloaded file when it already has that
     /// shape, otherwise a centre-cropped copy made once and kept next to it.
     func lockClip(albumId: String, tall: Bool) async -> URL? {
+        guard cached(albumId: albumId) != nil else { return nil }
         let square = fileURL(albumId, "square"), tallFile = fileURL(albumId, "tall")
         let candidates = tall ? [tallFile, square] : [square, tallFile]
         guard let source = candidates.first(where: { FileManager.default.fileExists(atPath: $0.path) }) else { return nil }
@@ -72,16 +96,32 @@ actor AnimatedArtworkStore {
         loadIndexIfNeeded()
         index.removeValue(forKey: albumId)
         saveIndex()
-        for variant in ["square", "tall"] {
-            try? FileManager.default.removeItem(at: fileURL(albumId, variant))
-            try? FileManager.default.removeItem(at: lockFileURL(albumId, variant))
+        let safe = safeAlbumId(albumId)
+        for file in files() where Self.parse(file.lastPathComponent)?.album == safe {
+            try? FileManager.default.removeItem(at: file)
         }
     }
 
     func resolve(_ request: AnimatedArtworkRequest, allowDownload: Bool) async -> AnimatedArtwork? {
-        if let hit = cached(albumId: request.albumId) { return hit }
-        loadIndexIfNeeded()
-        if let entry = index[request.albumId], !entry.found, let retry = entry.retryAfter, retry > Date() { return nil }
+        if var hit = cached(albumId: request.albumId) {
+            // Once per launch: earlier builds could save a web page as a clip and keep it for good.
+            if !playable.contains(request.albumId) {
+                if await HLSArtwork.isPlayableVideo(hit.squareVideoURL) {
+                    playable.insert(request.albumId)
+                } else {
+                    delete(albumId: request.albumId)
+                    return await resolve(request, allowDownload: allowDownload)
+                }
+                hit = cached(albumId: request.albumId) ?? hit
+            }
+            if allowDownload { revisit(request) }
+            return hit
+        }
+        if let entry = index[request.albumId] {
+            if !entry.found, let retry = entry.retryAfter, retry > Date() { return nil }
+            // Switched off, not gone: looking again would replace the entry.
+            if entry.found, entry.source == "orfeo", !OrfeoArtworkSource.isEnabled { return nil }
+        }
         guard allowDownload else { return nil }
         if let running = inflight[request.albumId] { return await running.value }
         let task = Task { await self.fetch(request) }
@@ -91,27 +131,161 @@ actor AnimatedArtworkStore {
         return result
     }
 
-    // MARK: Fetch
+    /// New art was ordered or chosen: look at once, and keep looking often for an hour while it is being made.
+    func refresh(albumId: String, allowDownload: Bool) async {
+        loadIndexIfNeeded()
+        guard var entry = index[albumId] else { return }
+        guard entry.found else {
+            index.removeValue(forKey: albumId)
+            saveIndex()
+            return
+        }
+        entry.eagerUntil = Date().addingTimeInterval(3600)
+        entry.validatedAt = .distantPast
+        record(albumId, entry)
+        if allowDownload, entry.source != "m8tec" { await revalidate(albumId) }
+    }
 
-    private func fetch(_ r: AnimatedArtworkRequest) async -> AnimatedArtwork? {
-        var m8Square: URL?, m8Tall: URL?
-        var m8Outcome = HLSArtwork.SearchOutcome.miss
+    // MARK: Re-checking cached clips
 
-        if let artist = r.artist, let album = r.album, !artist.isEmpty, !album.isEmpty {
-            let cleaned = HLSArtwork.cleanAlbumName(album)
-            for candidate in HLSArtwork.artistCandidates(artist) {
-                m8Outcome = await HLSArtwork.search(artist: candidate, album: cleaned)
-                if case .miss = m8Outcome { continue }
-                break
+    /// Cheap looks at a clip that is already on disk; the caller keeps playing it meanwhile.
+    private func revisit(_ r: AnimatedArtworkRequest) {
+        guard let entry = index[r.albumId], entry.found, !revisiting.contains(r.albumId) else { return }
+        let now = Date()
+        let age = now.timeIntervalSince(entry.validatedAt ?? entry.checkedAt)
+        let work: @Sendable () async -> Void
+        if entry.source == "m8tec", entry.artistChecked != true {
+            guard entry.validatedAt == nil || age > 3600 else { return }
+            work = { await self.verifyArtist(r) }
+        } else if entry.tallPending == true, age > 3600 {
+            work = { await self.retryTall(r) }
+        } else if entry.source != "m8tec", OrfeoArtworkSource.isActive,
+                  age > ((entry.eagerUntil ?? .distantPast) > now ? 300 : Self.day) {
+            work = { await self.revalidate(r.albumId) }
+        } else {
+            return
+        }
+        revisiting.insert(r.albumId)
+        Task {
+            await work()
+            self.revisiting.remove(r.albumId)
+        }
+    }
+
+    private func markValidated(_ albumId: String) {
+        guard var entry = index[albumId] else { return }
+        entry.validatedAt = Date()
+        record(albumId, entry)
+    }
+
+    /// Replaces the clip when the factory published another one.
+    private func revalidate(_ albumId: String) async {
+        markValidated(albumId)
+        guard case .published(let etag, let length) = await OrfeoArtworkSource.probe(albumId: albumId),
+              var entry = index[albumId], entry.found else { return }
+        let size = (try? fileURL(albumId, "square").resourceValues(forKeys: [.fileSizeKey]))?.fileSize
+        // Entries from earlier builds have no ETag: the same size means the same clip.
+        let unchanged = entry.etag.map { $0 == etag } ?? (size.map { Int64($0) == length } ?? false)
+        if unchanged {
+            if entry.etag != etag {
+                entry.etag = etag
+                record(albumId, entry)
+            }
+            return
+        }
+        let version = (entry.version ?? 0) + 1
+        guard case .published(let tall, let tallFailed, let newTag) = await OrfeoArtworkSource.fetch(
+                albumId: albumId, square: fileURL(albumId, "square", version: version),
+                tall: fileURL(albumId, "tall", version: version)),
+              var current = index[albumId], current.version == entry.version else { return }
+        current.version = version
+        current.source = "orfeo"
+        current.square = true
+        current.tall = tall
+        current.tallPending = tallFailed
+        current.etag = newTag
+        current.checkedAt = Date()
+        record(albumId, current)
+        announce(albumId)
+    }
+
+    private func retryTall(_ r: AnimatedArtworkRequest) async {
+        markValidated(r.albumId)
+        guard let entry = index[r.albumId] else { return }
+        let destination = fileURL(r.albumId, "tall")
+        var got = false, gone = false
+        if entry.source == "m8tec" {
+            switch await appleSearch(r) {
+            case .found(_, let tall):
+                if let tall { got = await download(master: tall, to: destination) } else { gone = true }
+            case .miss, .otherArtist: gone = true
+            case .transient: break
+            }
+        } else {
+            switch await OrfeoArtworkSource.download(albumId: r.albumId, file: "tall.mp4", to: destination) {
+            case .saved: got = true
+            case .none: gone = true
+            case .failed: break
             }
         }
+        guard got || gone, var current = index[r.albumId], current.version == entry.version else { return }
+        current.tallPending = false
+        current.tall = got
+        record(r.albumId, current)
+        if got {
+            removeCrops(r.albumId)
+            announce(r.albumId)
+        }
+    }
 
-        switch m8Outcome {
+    /// Clips cached before the artist was checked may belong to someone else's album.
+    private func verifyArtist(_ r: AnimatedArtworkRequest) async {
+        markValidated(r.albumId)
+        let outcome = await appleSearch(r)
+        guard var entry = index[r.albumId] else { return }
+        switch outcome {
+        case .found, .miss:
+            entry.artistChecked = true
+            record(r.albumId, entry)
+        case .otherArtist:
+            removeCrops(r.albumId)
+            record(r.albumId, Entry(found: false, square: false, tall: false, source: nil, checkedAt: Date(),
+                                    version: (entry.version ?? 0) + 1))
+            _ = await fetch(r)
+        case .transient:
+            break
+        }
+    }
+
+    private func announce(_ albumId: String) {
+        NotificationCenter.default.post(name: .animatedArtworkDidBecomeReady, object: nil, userInfo: ["albumId": albumId])
+    }
+
+    // MARK: Fetch
+
+    private func appleSearch(_ r: AnimatedArtworkRequest) async -> HLSArtwork.SearchOutcome {
+        guard let artist = r.artist, let album = r.album, !artist.isEmpty, !album.isEmpty else { return .miss }
+        let cleaned = HLSArtwork.cleanAlbumName(album)
+        var wrongArtist = false
+        for candidate in HLSArtwork.artistCandidates(artist) {
+            let outcome = await HLSArtwork.search(artist: candidate, album: cleaned, expecting: artist)
+            switch outcome {
+            case .miss: continue
+            case .otherArtist: wrongArtist = true
+            case .found, .transient: return outcome
+            }
+        }
+        return wrongArtist ? .otherArtist : .miss
+    }
+
+    private func fetch(_ r: AnimatedArtworkRequest) async -> AnimatedArtwork? {
+        // A lookup that could not be made leaves no miss behind, but the other sources are still asked.
+        var uncertain = false
+        switch await appleSearch(r) {
         case .transient:
             log.info("m8tec lookup transient failure for \(r.albumId, privacy: .public)")
-            return nil
-        case .found(let square, let tall):
-            m8Square = square; m8Tall = tall
+            uncertain = true
+        case .found(let m8Square, let m8Tall):
             let sqDest = fileURL(r.albumId, "square")
             let tlDest = fileURL(r.albumId, "tall")
             async let sq = download(master: m8Square, to: sqDest)
@@ -127,26 +301,31 @@ actor AnimatedArtworkStore {
             }
             if gotSquare || gotTall {
                 removeCrops(r.albumId)
-                record(r.albumId, Entry(found: true, square: gotSquare, tall: gotTall, source: "m8tec", checkedAt: Date(), retryAfter: nil))
-                NotificationCenter.default.post(
-                    name: .animatedArtworkDidBecomeReady,
-                    object: nil,
-                    userInfo: ["albumId": r.albumId]
-                )
+                record(r.albumId, Entry(found: true, square: gotSquare, tall: gotTall, source: "m8tec", checkedAt: Date(),
+                                        tallPending: m8Tall != nil && !gotTall, artistChecked: true))
+                announce(r.albumId)
+                trim()
                 return cached(albumId: r.albumId)
             }
             return nil // download problem: retry next time instead of caching a miss
-        case .miss:
+        case .miss, .otherArtist:
             break
         }
 
-        if case .published(let square, let tall) = await OrfeoArtworkSource.fetch(
+        switch await OrfeoArtworkSource.fetch(
             albumId: r.albumId, square: fileURL(r.albumId, "square"), tall: fileURL(r.albumId, "tall")) {
+        case .published(let tall, let tallFailed, let etag):
             if !tall { try? FileManager.default.removeItem(at: fileURL(r.albumId, "tall")) }
             removeCrops(r.albumId)
-            record(r.albumId, Entry(found: true, square: square, tall: tall, source: "orfeo", checkedAt: Date(), retryAfter: nil))
-            NotificationCenter.default.post(name: .animatedArtworkDidBecomeReady, object: nil, userInfo: ["albumId": r.albumId])
+            record(r.albumId, Entry(found: true, square: true, tall: tall, source: "orfeo", checkedAt: Date(),
+                                    etag: etag, tallPending: tallFailed))
+            announce(r.albumId)
+            trim()
             return cached(albumId: r.albumId)
+        case .failed:
+            uncertain = true
+        case .none:
+            break
         }
 
         switch await convertAnimatedCover(r) {
@@ -154,14 +333,12 @@ actor AnimatedArtworkStore {
             try? FileManager.default.removeItem(at: fileURL(r.albumId, "tall"))
             try? FileManager.default.removeItem(at: lockFileURL(r.albumId, "tall"))
             removeCrops(r.albumId)
-            record(r.albumId, Entry(found: true, square: true, tall: false, source: "cover", checkedAt: Date(), retryAfter: nil))
-            NotificationCenter.default.post(
-                name: .animatedArtworkDidBecomeReady,
-                object: nil,
-                userInfo: ["albumId": r.albumId]
-            )
+            record(r.albumId, Entry(found: true, square: true, tall: false, source: "cover", checkedAt: Date()))
+            announce(r.albumId)
+            trim()
             return cached(albumId: r.albumId)
         case .notAnimated:
+            guard !uncertain else { return nil }
             delete(albumId: r.albumId)
             record(r.albumId, Entry(found: false, square: false, tall: false, source: nil, checkedAt: Date(),
                                     retryAfter: Date().addingTimeInterval(
@@ -206,33 +383,113 @@ actor AnimatedArtworkStore {
         }
     }
 
-    // MARK: Index persistence
+    // MARK: Files
 
-    private func fileURL(_ albumId: String, _ variant: String) -> URL {
-        let safe = safeAlbumId(albumId)
-        return directory.appendingPathComponent("\(safe)-\(variant).mp4")
+    private func fileURL(_ albumId: String, _ variant: String, version: Int? = nil) -> URL {
+        directory.appendingPathComponent(fileStem(albumId, variant, version: version) + ".mp4")
     }
 
     private func lockFileURL(_ albumId: String, _ variant: String) -> URL {
-        let safe = safeAlbumId(albumId)
-        return directory.appendingPathComponent("\(safe)-\(variant).crop.mp4")
+        directory.appendingPathComponent(fileStem(albumId, variant) + ".crop.mp4")
+    }
+
+    private func fileStem(_ albumId: String, _ variant: String, version: Int? = nil) -> String {
+        let number = version ?? index[albumId]?.version ?? 0
+        let suffix = number > 0 ? "~\(number)" : ""
+        return "\(safeAlbumId(albumId))-\(variant)\(suffix)"
     }
 
     private func safeAlbumId(_ albumId: String) -> String {
         String(albumId.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "_" })
     }
 
+    private static func parse(_ name: String) -> (album: String, version: Int)? {
+        var stem = name
+        if stem.hasSuffix(".crop.mp4") {
+            stem.removeLast(9)
+        } else if stem.hasSuffix(".mp4") {
+            stem.removeLast(4)
+        } else {
+            return nil
+        }
+        var version = 0
+        if let mark = stem.lastIndex(of: "~") {
+            version = Int(stem[stem.index(after: mark)...]) ?? 0
+            stem = String(stem[..<mark])
+        }
+        for variant in ["-square", "-tall"] where stem.hasSuffix(variant) {
+            return (String(stem.dropLast(variant.count)), version)
+        }
+        return nil
+    }
+
+    private func files() -> [URL] {
+        (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])) ?? []
+    }
+
+    /// Once per launch: what a killed app left half-written, and versions replaced since.
+    private func removeLeftovers() {
+        let entries = Dictionary(index.map { (safeAlbumId($0.key), $0.value) }, uniquingKeysWith: { first, _ in first })
+        for file in files() {
+            let name = file.lastPathComponent
+            var stale = name.hasSuffix(".part.mp4")
+            if !stale, let parsed = Self.parse(name), let entry = entries[parsed.album] {
+                stale = !entry.found || (entry.version ?? 0) != parsed.version
+            }
+            if stale { try? FileManager.default.removeItem(at: file) }
+        }
+    }
+
+    /// Keeps the cache under its size limit, dropping the albums unused the longest.
+    private func trim() {
+        var albums: [String: (bytes: Int64, used: Date, files: [URL])] = [:]
+        for file in files() {
+            guard let parsed = Self.parse(file.lastPathComponent) else { continue }
+            let values = try? file.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            var album = albums[parsed.album] ?? (0, .distantPast, [])
+            album.bytes += Int64(values?.fileSize ?? 0)
+            album.used = max(album.used, values?.contentModificationDate ?? .distantPast)
+            album.files.append(file)
+            albums[parsed.album] = album
+        }
+        var total = albums.values.reduce(Int64(0)) { $0 + $1.bytes }
+        guard total > Self.sizeLimit else { return }
+        for (key, entry) in index {
+            guard let used = entry.lastUsed else { continue }
+            let safe = safeAlbumId(key)
+            if let album = albums[safe] { albums[safe]?.used = max(album.used, used) }
+        }
+        // Never what was used in the last hour: it may be on screen.
+        let recent = Date().addingTimeInterval(-3600)
+        for (safe, album) in albums.sorted(by: { $0.value.used < $1.value.used }) where album.used < recent {
+            guard total > Self.sizeLimit * 4 / 5 else { break }
+            for file in album.files { try? FileManager.default.removeItem(at: file) }
+            total -= album.bytes
+            for key in index.keys.filter({ safeAlbumId($0) == safe }) { index.removeValue(forKey: key) }
+        }
+        saveIndex()
+    }
+
+    // MARK: Index persistence
+
     private var indexURL: URL { directory.appendingPathComponent("index.json") }
 
     private func loadIndexIfNeeded() {
         guard !indexLoaded else { return }
         indexLoaded = true
-        guard let data = try? Data(contentsOf: indexURL) else { return }
-        index = (try? JSONDecoder().decode([String: Entry].self, from: data)) ?? [:]
+        if let data = try? Data(contentsOf: indexURL) {
+            index = (try? JSONDecoder().decode([String: Entry].self, from: data)) ?? [:]
+        }
+        removeLeftovers()
+        trim()
     }
 
     private func record(_ albumId: String, _ entry: Entry) {
         loadIndexIfNeeded()
+        var entry = entry
+        // The version names the files on disk: a new record must not forget it.
+        entry.version = entry.version ?? index[albumId]?.version
         index[albumId] = entry
         saveIndex()
     }

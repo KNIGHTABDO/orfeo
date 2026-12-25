@@ -35,9 +35,14 @@ final class CarPlayCoordinator: NSObject, CPInterfaceControllerDelegate, CPNowPl
         return mainScale > 0 ? mainScale : 2.0
     }
 
-    /// Root counts as 1, Apple caps at 5, and Now Playing can be pushed on top -> never push beyond depth 4 of our own.
+    /// Root counts as 1 and Apple caps the stack at 5: browsing stops at 4 so Now Playing always fits on top.
+    /// Now Playing's own buttons can always push (see `push`).
     var canPush: Bool {
-        (interfaceController?.templates.count ?? 0) < 4
+        (interfaceController?.templates.count ?? 0) < 4 || isOnNowPlaying
+    }
+
+    private var isOnNowPlaying: Bool {
+        interfaceController?.topTemplate === CPNowPlayingTemplate.shared
     }
 
     init(appModel: AppModel, interfaceController: CPInterfaceController) {
@@ -151,7 +156,21 @@ final class CarPlayCoordinator: NSObject, CPInterfaceControllerDelegate, CPNowPl
             Log.app.warning("CarPlay cannot push beyond depth 4")
             return
         }
-        interfaceController?.pushTemplate(template, animated: animated, completion: Self.reportFailure("push"))
+        guard let interfaceController else { return }
+        if interfaceController.templates.count < 5 {
+            interfaceController.pushTemplate(template, animated: animated, completion: Self.reportFailure("push"))
+            return
+        }
+        // Now Playing is the fifth template: make room by putting it straight on the root again.
+        Task { @MainActor in
+            do {
+                _ = try await interfaceController.popToRootTemplate(animated: false)
+                _ = try await interfaceController.pushTemplate(CPNowPlayingTemplate.shared, animated: false)
+                _ = try await interfaceController.pushTemplate(template, animated: animated)
+            } catch {
+                Log.ui.error("CarPlay push from Now Playing failed: \(error.localizedDescription)")
+            }
+        }
     }
 
     func pop(animated: Bool = true) {

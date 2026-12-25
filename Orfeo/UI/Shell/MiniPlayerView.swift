@@ -122,7 +122,7 @@ struct MiniPlayerView: View {
                     .foregroundStyle(Theme.label)
                     .contentTransition(.symbolEffect(.replace))
                     .frame(width: 32, height: 32)
-                    .contentShape(Rectangle())
+                    .hitTarget(horizontal: 6, vertical: 6)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(player.transportLabel)
@@ -160,7 +160,7 @@ struct MiniPlayerView: View {
                 .foregroundStyle(tint)
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
+                .hitTarget(horizontal: 8, vertical: 8)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)

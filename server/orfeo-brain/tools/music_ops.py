@@ -31,6 +31,9 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+import navidrome_playlists
+import song_match
+
 USER_AGENT = "OrfeoKnight/2.1 (https://github.com/KNIGHTABDO/orfeo)"
 BAD_TITLE_WORDS = (
     "live",
@@ -46,11 +49,18 @@ BAD_TITLE_WORDS = (
     "remix",
 )
 SAFE_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
-BRACKET_RE = re.compile(r"\s*[\(\[].*?[\)\]]")
-FEAT_RE = re.compile(r"\s+(feat\.?|ft\.?|featuring)\s.*$", re.IGNORECASE)
-NON_ALNUM_RE = re.compile(r"[^\w\s]+", re.UNICODE)
 SPACE_RE = re.compile(r"\s+")
 AUDIO_EXTS = (".mp3", ".m4a", ".flac", ".ogg", ".opus", ".wav")
+COVER_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif")
+# A longer video is a loop or a whole album, not the song.
+MIN_SONG_SECONDS = 20
+MAX_SONG_SECONDS = 25 * 60
+
+
+class SongNotFound(RuntimeError):
+    def __init__(self, message: str, candidates: list[str]):
+        super().__init__(message)
+        self.candidates = candidates
 
 
 def default_music_dir() -> str:
@@ -87,22 +97,6 @@ def default_cookies_file() -> str:
         if os.path.isfile(candidate):
             return candidate
     return ""
-
-
-def normalize_text(value: str) -> str:
-    text = unicodedata.normalize("NFKD", value or "")
-    text = "".join(ch for ch in text if not unicodedata.combining(ch))
-    text = text.lower()
-    text = FEAT_RE.sub("", text)
-    text = BRACKET_RE.sub("", text)
-    text = NON_ALNUM_RE.sub(" ", text)
-    return SPACE_RE.sub(" ", text).strip()
-
-
-def version_words(value: str) -> frozenset[str]:
-    """What makes this another recording of the song ("slowed", "live"), which normalize_text drops with the brackets."""
-    text = f" {SPACE_RE.sub(' ', NON_ALNUM_RE.sub(' ', (value or '').lower()))} "
-    return frozenset(w for w in BAD_TITLE_WORDS if f" {w} " in text)
 
 
 def sanitize_filename(value: str, fallback: str = "Unknown") -> str:
@@ -200,13 +194,7 @@ def find_duplicate(
     """Fast duplicate check against both Navidrome SQLite and the Music directory."""
     db_path = navidrome_db if navidrome_db is not None else default_navidrome_db()
     mdir = music_dir if music_dir is not None else default_music_dir()
-    norm_artist = normalize_text(artist)
-    norm_title = normalize_text(title)
-    versions = version_words(title)
-
-    def names_song(stem: str) -> bool:
-        return f" {norm_title} " in f" {normalize_text(stem)} " and version_words(stem) == versions
-
+    wanted = song_match.song_key(title)
     matches: list[dict[str, Any]] = []
     seen_paths: set[str] = set()
 
@@ -215,23 +203,15 @@ def find_duplicate(
             con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3)
             con.row_factory = sqlite3.Row
             try:
+                # Compared in Python: SQLite only folds ASCII, so it misses "Ва Марьяна" or "Aïcha".
                 rows = con.execute(
                     "SELECT id, title, artist, album, path, round(duration) AS seconds "
                     "FROM media_file WHERE missing = 0"
-                    # Compared in Python: SQLite only folds ASCII, so it misses "Ва Марьяна" or "Aïcha".
                 ).fetchall()
                 for row in rows:
-                    rt = normalize_text(row["title"] or "")
-                    ra = normalize_text(row["artist"] or "")
-                    if not rt or rt != norm_title or version_words(row["title"]) != versions:
+                    if song_match.song_key(row["title"] or "") != wanted:
                         continue
-                    artist_ok = (
-                        not norm_artist
-                        or norm_artist == ra
-                        or norm_artist in ra
-                        or ra in norm_artist
-                    )
-                    if artist_ok:
+                    if song_match.same_artist(artist, row["artist"] or ""):
                         p = row["path"] or ""
                         seen_paths.add(os.path.normpath(p).lower())
                         matches.append(
@@ -250,50 +230,36 @@ def find_duplicate(
         except sqlite3.Error:
             pass
 
-    if mdir and os.path.isdir(mdir) and norm_title:
-        try:
-            with os.scandir(mdir) as entries:
-                for entry in entries:
-                    if entry.name.startswith("."):
-                        continue
-                    if entry.is_dir():
-                        try:
-                            with os.scandir(entry.path) as sub:
-                                for f in sub:
-                                    if not f.is_file() or not f.name.lower().endswith(AUDIO_EXTS):
-                                        continue
-                                    stem = os.path.splitext(f.name)[0]
-                                    nf = normalize_text(stem)
-                                    nfolder = normalize_text(entry.name)
-                                    rel = os.path.normpath(os.path.join(entry.name, f.name)).lower()
-                                    if rel in seen_paths:
-                                        continue
-                                    if names_song(stem) and (
-                                        not norm_artist or norm_artist in nf or norm_artist in nfolder
-                                    ):
-                                        seen_paths.add(rel)
-                                        matches.append(
-                                            {
-                                                "source": "disk",
-                                                "path": os.path.join(entry.name, f.name),
-                                                "folder": entry.name,
-                                            }
-                                        )
-                        except OSError:
-                            continue
-                    elif entry.is_file() and entry.name.lower().endswith(AUDIO_EXTS):
-                        stem = os.path.splitext(entry.name)[0]
-                        nf = normalize_text(stem)
-                        rel = os.path.normpath(entry.name).lower()
-                        if rel not in seen_paths and names_song(stem) and (
-                            not norm_artist or norm_artist in nf
-                        ):
-                            seen_paths.add(rel)
-                            matches.append({"source": "disk", "path": entry.name, "folder": ""})
-        except OSError:
-            pass
+    if mdir and os.path.isdir(mdir):
+        for root, dirs, files in os.walk(mdir):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            for name in files:
+                if name.startswith(".") or not name.lower().endswith(AUDIO_EXTS):
+                    continue
+                path = os.path.relpath(os.path.join(root, name), mdir)
+                if os.path.normpath(path).lower() in seen_paths:
+                    continue
+                folders = Path(path).parts[:-1]
+                if _file_is_song(os.path.splitext(name)[0], folders, artist, wanted):
+                    matches.append({"source": "disk", "path": path, "folder": folders[0] if folders else ""})
 
     return {"exists": bool(matches), "matches": matches}
+
+
+def _file_is_song(stem: str, folders: tuple[str, ...], artist: str, wanted: tuple[str, frozenset[str]]) -> bool:
+    """A file is the song when its whole name is, leaving out "Artist - ", "Album - " and track numbers."""
+    pieces = stem.split(" - ")
+    known = {song_match.fold(f) for f in folders} | {song_match.fold(artist)}
+    where = " ".join((stem,) + folders)
+    if not song_match.same_artist(artist, where):
+        return False
+    while True:
+        if song_match.song_key(" - ".join(pieces)) == wanted:
+            return True
+        head = pieces[0].strip()
+        if len(pieces) < 2 or not (head.replace("-", "").isdigit() or song_match.fold(head) in known):
+            return False
+        pieces = pieces[1:]
 
 
 def score_candidate(
@@ -383,8 +349,6 @@ def fetch_itunes_cover(artist: str, title: str, album: str = "") -> bytes | None
     term = f"{artist} {title}".strip() or album.strip()
     if not term:
         return None
-    norm_t = normalize_text(title)
-    norm_a = normalize_text(artist)
     for country in ("US", "GB", "FR", "DE", "IT"):
         qs = urllib.parse.urlencode(
             {"term": term, "media": "music", "entity": "song", "limit": "5", "country": country}
@@ -392,17 +356,11 @@ def fetch_itunes_cover(artist: str, title: str, album: str = "") -> bytes | None
         code, body = _http_get_json(f"https://itunes.apple.com/search?{qs}", timeout=8.0)
         if code != 200 or not isinstance(body, dict):
             continue
-        results = body.get("results") or []
-        if not results:
+        # Never an unrelated first result: the song by that artist, else anything by that artist.
+        by_artist = [r for r in body.get("results") or [] if song_match.same_artist(artist, r.get("artistName") or "")]
+        if not by_artist:
             continue
-        # Prefer exact title/artist hit when available.
-        best = results[0]
-        for r in results:
-            rt = normalize_text(r.get("trackName") or "")
-            ra = normalize_text(r.get("artistName") or "")
-            if norm_t and rt == norm_t and (not norm_a or norm_a in ra or ra in norm_a):
-                best = r
-                break
+        best = next((r for r in by_artist if song_match.same_song(title, r.get("trackName") or "")), by_artist[0])
         art = best.get("artworkUrl100")
         if not art:
             continue
@@ -491,6 +449,62 @@ def probe_audio(path: str | Path) -> tuple[float | None, dict[str, Any]]:
     return dur, tags
 
 
+def pick_candidate(candidates: list[dict[str, Any]], artist: str, title: str) -> dict[str, Any] | None:
+    """The best video that names the song and has the length of a song, the wanted artist's first; else None."""
+    good = [
+        c for c in candidates
+        if song_match.title_in(title, c["title"])
+        and MIN_SONG_SECONDS <= float(c["duration"] or 0) <= MAX_SONG_SECONDS
+    ]
+    return max(
+        good,
+        key=lambda c: (song_match.artist_in(artist, f"{c['title']} {c['uploader']}"), score_candidate(c, artist, title)),
+        default=None,
+    )
+
+
+def find_video(base: list[str], artist: str, title: str, cookies_error: str | None) -> dict[str, Any]:
+    seen: list[str] = []
+    searched = False
+    error = ""
+    for query in (f"{artist} {title} official audio", f"{artist} {title}"):
+        sp = subprocess.run(
+            base + [f"ytsearch5:{query}", "--dump-json", "--flat-playlist", "--no-playlist"],
+            capture_output=True, text=True, timeout=45,
+        )
+        if sp.returncode != 0:
+            error = (sp.stderr or sp.stdout or "yt-dlp failed").strip()[-300:]
+            continue
+        searched = True
+        candidates: list[dict[str, Any]] = []
+        for line in sp.stdout.splitlines():
+            try:
+                item = json.loads(line.strip())
+            except ValueError:
+                continue
+            vid = item.get("id")
+            if not vid:
+                continue
+            candidates.append(
+                {
+                    "id": vid,
+                    "url": f"https://www.youtube.com/watch?v={vid}",
+                    "title": item.get("title") or "",
+                    "uploader": item.get("uploader") or item.get("channel") or "",
+                    "duration": item.get("duration") or 0,
+                }
+            )
+        best = pick_candidate(candidates, artist, title)
+        if best:
+            return best
+        seen += [f"{c['title']} ({format_duration(c['duration'])}) {c['url']}" for c in candidates]
+    if not searched:
+        hint = f"{cookies_error}. " if cookies_error else ""
+        raise RuntimeError(f"{hint}YouTube search failed: {error}")
+    raise SongNotFound(f"not found: no video on YouTube is '{title}' by {artist}. Nothing was downloaded.",
+                       list(dict.fromkeys(seen))[:5])
+
+
 def _download_youtube_mp3(
     artist: str,
     title: str,
@@ -505,41 +519,8 @@ def _download_youtube_mp3(
     chosen_info: dict[str, Any] = {}
 
     if not chosen_url:
-        search_cmd = base + [
-            f"ytsearch5:{artist} {title} official audio",
-            "--dump-json",
-            "--flat-playlist",
-            "--no-playlist",
-        ]
-        sp = subprocess.run(search_cmd, capture_output=True, text=True, timeout=45)
-        candidates: list[dict[str, Any]] = []
-        if sp.returncode == 0:
-            for line in sp.stdout.splitlines():
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    item = json.loads(line)
-                except ValueError:
-                    continue
-                vid = item.get("id")
-                if not vid:
-                    continue
-                candidates.append(
-                    {
-                        "id": vid,
-                        "url": f"https://www.youtube.com/watch?v={vid}",
-                        "title": item.get("title") or "",
-                        "uploader": item.get("uploader") or item.get("channel") or "",
-                        "duration": item.get("duration") or 0,
-                    }
-                )
-        if candidates:
-            best = max(candidates, key=lambda c: score_candidate(c, artist, title))
-            chosen_url = best["url"]
-            chosen_info = best
-        else:
-            chosen_url = f"ytsearch1:{artist} {title} official audio"
+        chosen_info = find_video(base, artist, title, cookies_error)
+        chosen_url = chosen_info["url"]
 
     out_tpl = os.path.join(tmp_dir, "src.%(ext)s")
     dl_cmd = base + [
@@ -688,6 +669,53 @@ def playlist_upsert(
     }
 
 
+def add_to_playlist(
+    name: str,
+    tracks: list[str],
+    mode: str = "add",
+    music_dir: str | None = None,
+    navidrome_db: str | None = None,
+    ids: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Appends to the playlist the user already has by that name, or creates an .m3u8 one."""
+    mdir = Path(music_dir if music_dir is not None else default_music_dir())
+    db_path = navidrome_db if navidrome_db is not None else default_navidrome_db()
+    safe_name = sanitize_filename(name, "Playlist")
+    existing = None
+    if db_path and os.path.exists(db_path):
+        existing = navidrome_playlists.app_playlist(db_path, {name, safe_name}, f"{safe_name}.m3u8")
+    if existing is None:
+        return playlist_upsert(name, tracks, mode=mode, music_dir=str(mdir))
+    songs, missing = [], []
+    for t in tracks:
+        rel = str(t).replace("\\", "/").lstrip("/")
+        known = (ids or {}).get(rel)
+        if known or (mdir / rel).exists():
+            songs.append({"rel": rel, "id": known})
+        else:
+            missing.append(rel)
+    result = navidrome_playlists.add_songs(db_path, existing, name, songs)
+    result["missing"] = missing + result.get("missing", [])
+    return result
+
+
+def _existing_song(matches: list[dict[str, Any]]) -> tuple[str, dict[str, str]]:
+    """The library path (and id when Navidrome knows it) of a song the duplicate check found."""
+    rel = str(matches[0]["path"]).replace("\\", "/")
+    return rel, ({rel: matches[0]["id"]} if matches[0].get("id") else {})
+
+
+def _has_own_art(folder: str, new_file: str) -> bool:
+    """True when the folder already has a cover, or other songs whose art a new cover.jpg would override."""
+    for name in os.listdir(folder):
+        low = name.lower()
+        if low.startswith(("cover.", "folder.", "front.")) and low.endswith(COVER_EXTS):
+            return True
+        if low.endswith(AUDIO_EXTS) and name != new_file:
+            return True
+    return False
+
+
 def music_add(
     artist: str,
     title: str,
@@ -716,7 +744,7 @@ def music_add(
     if not force:
         dup = find_duplicate(artist, title, navidrome_db=db_path, music_dir=mdir)
         if dup["exists"]:
-            return {
+            result = {
                 "ok": True,
                 "duplicate": True,
                 "artist": artist,
@@ -725,6 +753,10 @@ def music_add(
                 "elapsed_sec": round(time.monotonic() - t0, 3),
                 "message": f"{title} by {artist} is already in the library.",
             }
+            if playlist:
+                rel, ids = _existing_song(dup["matches"])
+                result["playlist"] = add_to_playlist(playlist, [rel], music_dir=mdir, navidrome_db=db_path, ids=ids)
+            return result
 
     album_tag = (album or "").strip() or f"{title} - Single"
     safe_artist = sanitize_filename(artist)
@@ -753,7 +785,11 @@ def music_add(
             f_cover = pool.submit(fetch_itunes_cover, artist, title, album_tag)
             f_lyrics = pool.submit(fetch_lrclib_search, artist, title)
 
-            src_mp3, cand_info = f_dl.result()
+            try:
+                src_mp3, cand_info = f_dl.result()
+            except SongNotFound as e:
+                return {"ok": False, "not_found": True, "artist": artist, "title": title, "error": str(e),
+                        "candidates": e.candidates}
             cover_bytes = f_cover.result()
             lrc_candidates = f_lyrics.result()
 
@@ -780,6 +816,7 @@ def music_add(
 
         final_dir = os.path.join(mdir, folder_name)
         os.makedirs(final_dir, exist_ok=True)
+        keep_cover = _has_own_art(final_dir, f"{stem}.mp3")
         final_mp3 = os.path.join(final_dir, f"{stem}.mp3")
         final_cover = os.path.join(final_dir, "cover.jpg")
         final_lrc = os.path.join(final_dir, f"{stem}.lrc")
@@ -791,7 +828,7 @@ def music_add(
             pass
 
         cover_size = 0
-        if cover_path_for_tag:
+        if cover_path_for_tag and not keep_cover:
             shutil.move(cover_path_for_tag, final_cover)
             try:
                 os.chmod(final_cover, 0o644)
@@ -811,7 +848,7 @@ def music_add(
         rel_path = f"{folder_name}/{stem}.mp3"
         playlist_result = None
         if playlist:
-            playlist_result = playlist_upsert(playlist, [rel_path], mode="add", music_dir=mdir)
+            playlist_result = add_to_playlist(playlist, [rel_path], music_dir=mdir, navidrome_db=db_path)
 
         if not os.path.isfile(final_mp3) or os.path.getsize(final_mp3) < 10_000:
             raise RuntimeError("verification failed: final mp3 is missing or too small")
@@ -822,7 +859,7 @@ def music_add(
             "album": album_tag,
             "folder": folder_name,
         }
-        if playlist:
+        if playlist and playlist_result["ok"]:
             knight_added["playlist"] = playlist
 
         return {
@@ -894,12 +931,19 @@ def music_batch(
     duplicates = [r for r in results if r.get("ok") and r.get("duplicate")]
     failed = [r for r in results if not r.get("ok")]
 
-    if playlist and added_tracks:
+    playlist_result = None
+    if playlist:
         rels = [f"{r['folder']}/{os.path.basename(r['mp3_path'])}" for r in added_tracks]
-        playlist_upsert(playlist, rels, mode="add", music_dir=music_dir)
+        ids: dict[str, str] = {}
+        for r in duplicates:
+            rel, known = _existing_song(r["existing"])
+            rels.append(rel)
+            ids.update(known)
+        if rels:
+            playlist_result = add_to_playlist(playlist, rels, music_dir=music_dir, navidrome_db=navidrome_db, ids=ids)
 
     knight_added = [r["knight_added"] for r in added_tracks]
-    if playlist and knight_added:
+    if playlist_result and playlist_result["ok"] and knight_added:
         knight_added[0] = {**knight_added[0], "playlist": playlist}
 
     return {
@@ -910,5 +954,6 @@ def music_batch(
         "failed": len(failed),
         "elapsed_sec": round(time.monotonic() - t0, 2),
         "results": results,
+        "playlist": playlist_result,
         "knight_added": knight_added,
     }

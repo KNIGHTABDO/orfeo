@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import os
 import sqlite3
 import tarfile
@@ -30,6 +31,7 @@ from .db import get_db, now_ts
 router = APIRouter(prefix="/api/backups", tags=["backups"], dependencies=[Depends(require_auth)])
 
 KEEP_MAX = 14
+log = logging.getLogger("studio.backups")
 OFFSITE_CONFIG_FILE = config.DASHBOARD_DATA / "offsite.json"
 _scheduler_started = False
 
@@ -52,7 +54,11 @@ def _save_offsite_cfg(cfg: dict[str, Any]) -> None:
 def _sqlite_safe_copy(src: Path, dst: Path) -> bool:
     if not src.exists():
         return False
-    src_conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=30)
+    mode = "mode=ro"
+    # A stopped writer leaves no -wal file, and a WAL database on a read-only mount then only opens as immutable.
+    if not os.access(src.parent, os.W_OK) and not Path(f"{src}-wal").exists():
+        mode += "&immutable=1"
+    src_conn = sqlite3.connect(f"file:{src}?{mode}", uri=True, timeout=30)
     try:
         dst_conn = sqlite3.connect(str(dst))
         try:
@@ -158,7 +164,33 @@ def _sync_r2_s3(archive_path: Path, cfg: dict[str, Any]) -> str | None:
     return f"R2 uploaded ({bucket}/{object_key})"
 
 
+def _error_file() -> Path:
+    return config.DASHBOARD_DATA / "backup_error.txt"
+
+
+def _note_error(message: str) -> None:
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    log.error("backup failed: %s", message)
+    _error_file().write_text(f"{stamp}: {message[:400]}", encoding="utf-8")
+
+
 def create_backup(trigger_type: str = "manual") -> dict:
+    """Raises when any database could not be copied; what could be saved is kept, marked incomplete."""
+    try:
+        result, failed = _write_backup(trigger_type)
+    except Exception as exc:
+        _note_error(str(exc))
+        raise
+    if failed:
+        message = "not in the backup: " + "; ".join(failed)
+        _note_error(message)
+        raise HTTPException(status_code=500, detail=f"Backup incomplete, {message}")
+    _error_file().unlink(missing_ok=True)
+    return result
+
+
+def _write_backup(trigger_type: str) -> tuple[dict, list[str]]:
+    failed: list[str] = []
     config.BACKUPS_DIR.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S")
     archive_name = f"orfeo-vault-{stamp}.tar.gz"
@@ -191,8 +223,10 @@ def create_backup(trigger_type: str = "manual") -> dict:
                 try:
                     if _sqlite_safe_copy(db_path, snap):
                         tar.add(snap, arcname=f"db/{label}")
-                except Exception:
-                    pass
+                    elif label == "navidrome.db":
+                        failed.append(f"{label}: file not found")
+                except Exception as exc:
+                    failed.append(f"{label}: {exc}")
 
             ti = tarfile.TarInfo(name="library-manifest.json")
             ti.size = len(manifest_bytes)
@@ -203,6 +237,8 @@ def create_backup(trigger_type: str = "manual") -> dict:
                 if p.exists():
                     tar.add(p, arcname=f"config/{fn}")
 
+    if failed:
+        trigger_type = "incomplete"
     size = archive_path.stat().st_size
     conn = get_db()
     with conn:
@@ -213,8 +249,10 @@ def create_backup(trigger_type: str = "manual") -> dict:
             """,
             (archive_name, size, trigger_type, summary.get("songs", 0), len(playlists), now_ts()),
         )
+        # Counted per kind, so manual and pre-restore backups never push out the nightly ones.
         old_rows = conn.execute(
-            "SELECT id, filename FROM backup_runs ORDER BY id DESC LIMIT -1 OFFSET ?", (KEEP_MAX,)
+            "SELECT id, filename FROM backup_runs WHERE trigger_type = ? ORDER BY id DESC LIMIT -1 OFFSET ?",
+            (trigger_type, KEEP_MAX),
         ).fetchall()
         for r in old_rows:
             fp = config.BACKUPS_DIR / r["filename"]
@@ -251,7 +289,7 @@ def create_backup(trigger_type: str = "manual") -> dict:
         "songs_count": summary.get("songs", 0),
         "playlists_count": len(playlists),
         "offsite": offsite_notes,
-    }
+    }, failed
 
 
 def _daily_scheduler():
@@ -261,11 +299,13 @@ def _daily_scheduler():
             now = datetime.now(timezone.utc)
             if now.hour == 3:
                 conn = get_db()
-                last = conn.execute("SELECT created_at FROM backup_runs ORDER BY id DESC LIMIT 1").fetchone()
+                last = conn.execute(
+                    "SELECT created_at FROM backup_runs WHERE trigger_type != 'incomplete' ORDER BY id DESC LIMIT 1"
+                ).fetchone()
                 if not last or (time.time() - float(last["created_at"])) > 18 * 3600:
                     create_backup(trigger_type="scheduled")
         except Exception:
-            pass
+            log.exception("scheduled backup")
 
 
 def start_scheduler():
@@ -322,7 +362,8 @@ def put_offsite(body: OffsiteUpdateBody):
 def list_backups():
     conn = get_db()
     rows = conn.execute("SELECT * FROM backup_runs ORDER BY id DESC LIMIT 30").fetchall()
-    return {"items": [dict(r) for r in rows]}
+    error = _error_file().read_text(encoding="utf-8") if _error_file().exists() else None
+    return {"items": [dict(r) for r in rows], "last_error": error}
 
 
 @router.post("/run")

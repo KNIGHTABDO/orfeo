@@ -137,56 +137,48 @@ struct QueueView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(Color.white.opacity(0.85))
                             .frame(width: 30, height: 28)
+                            .hitTarget(horizontal: 7, vertical: 8)
                     }
                     .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: .capsule)
                     .accessibilityLabel("Save Queue as Playlist")
 
-                    Button(isReordering ? "Done" : "Reorder") {
+                    Button {
                         Haptics.impact(.light)
                         withAnimation(.smooth) {
                             isReordering.toggle()
                         }
+                    } label: {
+                        Text(isReordering ? "Done" : "Reorder")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(isReordering ? Theme.accent : Color.white.opacity(0.85))
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .hitTarget(vertical: 8)
                     }
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(isReordering ? Theme.accent : Color.white.opacity(0.85))
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
+                    .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: .capsule)
 
-                    Button("Clear") {
+                    Button {
                         Haptics.impact(.light)
                         changeQueue(message: "Queue Cleared") { player.clearUpcoming() }
+                    } label: {
+                        Text("Clear")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.accent)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 6)
+                            .hitTarget(vertical: 8)
                     }
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.accent)
-                    .padding(.horizontal, 11)
-                    .padding(.vertical, 6)
+                    .buttonStyle(.plain)
                     .glassEffect(.regular.interactive(), in: .capsule)
                 }
             }
 
-            // Shuffle · Repeat · AutoMix · Autoplay, as in Apple Music's queue
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    queueToggle(systemImage: "shuffle", title: "Shuffle", isOn: player.shuffleEnabled) {
-                        player.toggleShuffle()
-                    }
-                    queueToggle(systemImage: player.repeatMode == .one ? "repeat.1" : "repeat", title: "Repeat",
-                                isOn: player.repeatMode != .off) {
-                        player.cycleRepeat()
-                    }
-                    queueToggle(systemImage: "waveform.path", title: "AutoMix", isOn: settings.autoMixEnabled) {
-                        settings.autoMixEnabled.toggle()
-                    }
-                    .accessibilityHint("Blends songs into each other with beat-matched transitions")
-                    queueToggle(systemImage: "infinity", title: nil, isOn: settings.autoplayEnabled) {
-                        settings.autoplayEnabled.toggle()
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityLabel("Autoplay")
-                    .accessibilityHint("Keeps playing similar songs when the queue ends")
-                }
+            // Shuffle · Repeat · AutoMix · Autoplay, as in Apple Music's queue; icons only where the names don't fit.
+            ViewThatFits(in: .horizontal) {
+                queueToggles(showsTitles: true)
+                queueToggles(showsTitles: false)
             }
 
             if settings.autoMixEnabled, player.currentSong != nil {
@@ -198,6 +190,34 @@ struct QueueView: View {
         .sheet(isPresented: $isShowingAutoMix) { AutoMixPreviewSheet() }
         .padding(.horizontal, Theme.margin + 4)
         .padding(.vertical, 10)
+    }
+
+    private func queueToggles(showsTitles: Bool) -> some View {
+        GlassEffectContainer(spacing: 8) {
+            HStack(spacing: 8) {
+                queueToggle(systemImage: "shuffle", title: showsTitles ? "Shuffle" : nil, isOn: player.shuffleEnabled) {
+                    player.toggleShuffle()
+                }
+                .accessibilityLabel("Shuffle")
+                queueToggle(systemImage: player.repeatMode == .one ? "repeat.1" : "repeat",
+                            title: showsTitles ? "Repeat" : nil, isOn: player.repeatMode != .off) {
+                    player.cycleRepeat()
+                }
+                .accessibilityLabel("Repeat")
+                queueToggle(systemImage: "waveform.path", title: showsTitles ? "AutoMix" : nil,
+                            isOn: settings.autoMixEnabled) {
+                    settings.autoMixEnabled.toggle()
+                }
+                .accessibilityLabel("AutoMix")
+                .accessibilityHint("Blends songs into each other with beat-matched transitions")
+                queueToggle(systemImage: "infinity", title: nil, isOn: settings.autoplayEnabled) {
+                    settings.autoplayEnabled.toggle()
+                }
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityLabel("Autoplay")
+                .accessibilityHint("Keeps playing similar songs when the queue ends")
+            }
+        }
     }
 
     private func queueToggle(systemImage: String, title: String?, isOn: Bool, action: @escaping () -> Void) -> some View {
@@ -212,6 +232,8 @@ struct QueueView: View {
                 if let title {
                     Text(title)
                         .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize()
                 }
             }
             .foregroundStyle(isOn ? Theme.accent : Color.white)

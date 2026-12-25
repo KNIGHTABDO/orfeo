@@ -43,13 +43,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {
-        guard identifier == DownloadManager.sessionIdentifier else {
+        guard [DownloadManager.sessionIdentifier, KnightRunListener.sessionIdentifier].contains(identifier) else {
             completionHandler()
             return
         }
         Self.backgroundHandlerLock.lock()
         Self.backgroundHandlers[identifier] = completionHandler
         Self.backgroundHandlerLock.unlock()
+        // The app may have been launched for this alone, with no window to start it.
+        if identifier == KnightRunListener.sessionIdentifier { AppModel.shared?.startIfNeeded() }
     }
 }
 

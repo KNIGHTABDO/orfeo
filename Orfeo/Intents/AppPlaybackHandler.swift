@@ -16,88 +16,73 @@ final class AppPlaybackHandler: IntentPlaybackHandling {
     private func waitForReady() async -> (AppModel, LibraryDatabase)? {
         guard let app = activeApp else { return nil }
         app.startIfNeeded()
-        if app.session == .ready, let db = app.database {
-            return (app, db)
-        }
-        for _ in 0..<50 {
+        for _ in 0..<50 where app.session != .ready || app.database == nil {
+            if case .loggedOut = app.session, app.accounts.active == nil { return nil }
             try? await Task.sleep(nanoseconds: 100_000_000)
-            if app.session == .ready, let db = app.database {
-                return (app, db)
-            }
-            if case .loggedOut = app.session, app.accounts.active == nil {
-                return nil
-            }
         }
-        if app.session == .ready, let db = app.database {
-            return (app, db)
-        }
-        return nil
+        guard app.session == .ready, let db = app.database else { return nil }
+        await app.player.queueRestoreTask?.value
+        return (app, db)
     }
 
-    func playPause() {
-        guard let app = activeApp else { return }
-        app.startIfNeeded()
-        app.player.togglePlayPause()
+    private func readyApp() async throws -> (AppModel, LibraryDatabase) {
+        guard let ready = await waitForReady() else {
+            Log.app.error("Playback intent failed: app not ready or not signed in")
+            throw IntentPlaybackError.appNotReady
+        }
+        return ready
     }
 
-    func nextTrack() {
-        guard let app = activeApp else { return }
-        app.startIfNeeded()
-        app.player.next()
+    /// The player once its saved queue is back: a cold launch restores it a moment after the database opens.
+    private func restoredPlayer() async -> PlayerEngine? {
+        _ = await waitForReady()
+        return activeApp?.player
     }
 
-    func previousTrack() {
-        guard let app = activeApp else { return }
-        app.startIfNeeded()
-        app.player.previous()
+    func playPause() async {
+        await restoredPlayer()?.togglePlayPause()
     }
 
-    func shuffleLibrary() async {
-        guard let (app, db) = await waitForReady() else {
-            Log.app.error("ShuffleLibrary intent failed: app not ready or not signed in")
-            return
-        }
-        do {
-            let songs = try await db.pool.read { db in
-                try Song.fetchAll(db, sql: "SELECT * FROM song ORDER BY RANDOM() LIMIT 200")
-            }
-            guard !songs.isEmpty else { return }
-            app.player.play(songs, startAt: 0, shuffle: false)
-        } catch {
-            Log.app.error("ShuffleLibrary intent failed: \(error.localizedDescription)")
-        }
+    func nextTrack() async {
+        await restoredPlayer()?.next()
     }
 
-    func playFavorites() async {
-        guard let (app, db) = await waitForReady() else {
-            Log.app.error("PlayFavorites intent failed: app not ready or not signed in")
-            return
-        }
-        do {
-            let songs = try await db.pool.read { db in
-                try LibraryQueries.favoriteSongs(db)
-            }
-            guard !songs.isEmpty else { return }
-            app.player.play(songs, startAt: 0, shuffle: true)
-        } catch {
-            Log.app.error("PlayFavorites intent failed: \(error.localizedDescription)")
-        }
+    func previousTrack() async {
+        await restoredPlayer()?.previous()
     }
 
-    func playFavorites(startingAt songId: String) async {
-        guard let (app, db) = await waitForReady() else {
-            Log.app.error("PlayFavoriteSong intent failed: app not ready or not signed in")
-            return
+    func shuffleLibrary() async throws {
+        let (app, db) = try await readyApp()
+        let songs = try await db.pool.read { db in
+            try Song.fetchAll(db, sql: "SELECT * FROM song")
         }
-        do {
-            let songs = try await db.pool.read { db in
-                try LibraryQueries.favoriteSongs(db)
-            }
-            guard !songs.isEmpty else { return }
-            let index = songs.firstIndex { $0.id == songId } ?? 0
+        guard !songs.isEmpty else { throw IntentPlaybackError.emptyLibrary }
+        app.player.play(songs, shuffle: true)
+    }
+
+    func playFavorites() async throws {
+        let (app, db) = try await readyApp()
+        let songs = try await db.pool.read { db in
+            try LibraryQueries.favoriteSongs(db)
+        }
+        guard !songs.isEmpty else { throw IntentPlaybackError.noFavorites }
+        app.player.play(songs, shuffle: true)
+    }
+
+    func playFavorites(startingAt songId: String) async throws {
+        let (app, db) = try await readyApp()
+        let songs = try await db.pool.read { db in
+            try LibraryQueries.favoriteSongs(db)
+        }
+        if let index = songs.firstIndex(where: { $0.id == songId }) {
             app.player.play(songs, startAt: index, shuffle: false)
-        } catch {
-            Log.app.error("PlayFavoriteSong intent failed: \(error.localizedDescription)")
+            return
         }
+        // The widget is older than the list: the tapped song, never another one.
+        let tapped = try await db.pool.read { db in
+            try LibraryQueries.songs(db, ids: [songId])
+        }
+        guard !tapped.isEmpty else { throw IntentPlaybackError.songGone }
+        app.player.play(tapped, startAt: 0, shuffle: false)
     }
 }

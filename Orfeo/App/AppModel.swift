@@ -25,6 +25,7 @@ final class AppModel {
     let discord = DiscordPresenceService()
     let updates = UpdateChecker()
     @ObservationIgnored private var autoMixShowcase: AutoMixShowcase?
+    @ObservationIgnored var playbackHold: PlaybackBackgroundHold?
     let autoDownloader = AutoDownloader()
     let shazam = ShazamService()
     let backup = AccountBackupService()
@@ -173,11 +174,15 @@ final class AppModel {
         let activation = accountActivation
         await reresolveAddress()
         guard network.isConnected, activation == accountActivation, !Task.isCancelled else { return false }
-        return await withTaskCancellationHandler {
+        let synced = await withTaskCancellationHandler {
             await engine.sync()
         } onCancel: {
             Task { await engine.cancel() }
         }
+        if !Task.isCancelled {
+            await hermes.recoverRunningMessages(reconnecting: UIApplication.shared.applicationState != .active)
+        }
+        return synced
     }
 
     func cancelBackgroundSync() {

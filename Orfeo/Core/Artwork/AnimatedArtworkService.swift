@@ -74,6 +74,11 @@ final class AnimatedArtworkService {
         await store.delete(albumId: albumId)
     }
 
+    /// New art was ordered or chosen for this album: the cached clip is re-checked against the server.
+    func refresh(albumId: String) async {
+        await store.refresh(albumId: albumId, allowDownload: wifi.isUnmetered)
+    }
+
     private static func flag(_ key: String) -> Bool {
         UserDefaults.standard.object(forKey: key) as? Bool ?? true
     }

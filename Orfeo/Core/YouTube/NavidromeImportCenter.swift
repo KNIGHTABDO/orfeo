@@ -4,6 +4,8 @@ import SwiftUI
 
 /// Adds YouTube Music songs to Navidrome through Knight (the Hermes agent), so they arrive tagged, with art and
 /// in the right folder like every other song. Checks the library for copies first and asks before duplicating.
+///
+/// All songs go to the server at once and it works through them alone, so the app can be closed right after adding.
 @MainActor @Observable
 final class NavidromeImportCenter {
     static let shared = NavidromeImportCenter()
@@ -21,6 +23,11 @@ final class NavidromeImportCenter {
         var importedSong: Song?
         var state: State = .waiting
         var stage = "Waiting…"
+        /// While `.importing`: what to look for, until when, and what to say if it never shows up.
+        var expectedPath: String?
+        var deadline = Date.distantFuture
+        var failure = ""
+        var missedLooks = 0
 
         var isFinished: Bool {
             switch state {
@@ -48,6 +55,9 @@ final class NavidromeImportCenter {
     @ObservationIgnored private weak var ui: UIState?
     @ObservationIgnored private var runner: Task<Void, Never>?
     @ObservationIgnored private var didResume = false
+    @ObservationIgnored private var needsScan = false
+    @ObservationIgnored private var looks = 0
+    @ObservationIgnored private var lastLook = Date.distantPast
     @ObservationIgnored private var writingBaselines: Set<UUID> = []
 
     /// The job the progress pill shows: the running one, else the latest finished one.
@@ -56,29 +66,37 @@ final class NavidromeImportCenter {
         return current.first { !$0.isFinished } ?? current.last
     }
 
+    /// The pill's second line: where this song is, and how far along the whole batch is.
+    var visibleStage: String {
+        guard let job = visibleJob else { return "" }
+        let batch = jobs.filter { $0.accountId == job.accountId }
+        guard batch.count > 1, !job.isFinished else { return job.stage }
+        return "\(batch.filter(\.isFinished).count) of \(batch.count) · \(job.stage)"
+    }
+
+    /// Songs Knight has finished with that are not in the library yet.
+    var isConfirming: Bool { jobs.contains { $0.state == .importing } }
+
     func isBusy(_ song: Song) -> Bool {
         jobs.contains { $0.song.id == song.id && !$0.isFinished }
     }
 
-    func manages(conversationId: String) -> Bool {
-        jobs.contains { $0.conversationId == conversationId && !$0.isFinished }
-    }
-
-    private func attach(_ app: AppModel, _ ui: UIState) {
+    private func attach(_ app: AppModel, _ ui: UIState?) {
         if self.app !== app {
             app.addSessionObserver(fireImmediately: false) { [weak self] app in
                 self?.sessionChanged(app)
             }
         }
         self.app = app
-        self.ui = ui
+        if let ui { self.ui = ui }
     }
 
-    /// Picks up imports that were still running when iOS suspended or closed the app.
-    func resumePending(app: AppModel, ui: UIState) {
+    /// Picks up imports that were still running when iOS suspended or closed the app. Without `ui` when iOS woke the
+    /// app in the background.
+    func resumePending(app: AppModel, ui: UIState? = nil) {
+        attach(app, ui)
         guard !didResume else { return }
         didResume = true
-        attach(app, ui)
         let saved = PendingImportsFile.load()
         guard !saved.isEmpty else { return }
         for item in saved where !jobs.contains(where: { $0.song.id == item.song.id && !$0.isFinished }) {
@@ -200,7 +218,9 @@ final class NavidromeImportCenter {
                 if !saved { self.ui?.showToast("Couldn’t save pending imports on this device.") }
                 if let baseline {
                     self.writingBaselines.remove(baseline)
-                    if self.nextWaitingJob != nil { self.startRunnerIfNeeded() }
+                    guard self.nextWaitingJob != nil else { return }
+                    // A running loop would only notice in a few seconds, and the app may be closed by then.
+                    if self.runner == nil { self.startRunnerIfNeeded() } else { await self.submitWaiting() }
                 }
             }
         }
@@ -267,15 +287,21 @@ final class NavidromeImportCenter {
 
     private func drain() async {
         while !Task.isCancelled {
-            while !Task.isCancelled, let job = nextWaitingJob {
-                await run(job.id)
-            }
-            try? await Task.sleep(for: .seconds(6))
+            await submitWaiting()
             guard !Task.isCancelled else { return }
-            if nextWaitingJob == nil {
+            if jobs.contains(where: { $0.state == .working }) { await followKnight() }
+            guard !Task.isCancelled else { return }
+            if isConfirming { await confirmArrivals() }
+            guard !Task.isCancelled else { return }
+            if jobs.allSatisfy(\.isFinished) {
+                // Leave the result up for a moment.
+                try? await Task.sleep(for: .seconds(6))
+                guard !Task.isCancelled else { return }
+                guard jobs.allSatisfy(\.isFinished) else { continue }
                 withAnimation(.smooth) { dismissFinished() }
                 return
             }
+            try? await Task.sleep(for: .seconds(3))
         }
     }
 
@@ -288,118 +314,83 @@ final class NavidromeImportCenter {
 
     private func job(_ id: UUID) -> Job? { jobs.first { $0.id == id } }
 
-    private func run(_ id: UUID) async {
-        guard !Task.isCancelled else { return }
-        guard let app, let ui, let job = self.job(id), let client = app.client,
-              app.activeAccount?.id == job.accountId else {
-            update(id) { $0.state = .failed("Sign in to the intended server and add the song again."); $0.stage = "Import stopped" }
-            return
+    private func submitWaiting() async {
+        guard nextWaitingJob != nil else { return }
+        // Enough time to hand over a whole playlist when the app is closed right after tapping Add.
+        let hold = BackgroundHold("SendImports")
+        defer { hold.end() }
+        while !Task.isCancelled, let job = nextWaitingJob {
+            guard await submit(job) else { return }
         }
-        let song = job.song
-        let hermes = app.hermes
-
-        guard hermes.settings.isConfigured else {
-            update(id) { $0.state = .working; $0.stage = "Downloading on the server…" }
-            switch await YouTubeImporter.add(song, client: client) {
-            case .downloaded(let path):
-                await confirmArrival(id, expectedPath: path)
-            case .unknown:
-                await confirmArrival(id, failure: "The server stopped answering about this song. Add it again if it doesn't show up.")
-            case .failed(let message): finish(id, .failed(message))
-            }
-            return
-        }
-
-        // Sent before the app was suspended or closed: only follow it, never ask Knight twice.
-        if let conversationId = job.conversationId {
-            update(id) { $0.state = .working; $0.stage = "Checking with Knight…" }
-            await watchKnight(id, conversationId: conversationId, resumed: true)
-            return
-        }
-
-        // Knight runs one conversation at a time; never cut off one the user started.
-        update(id) { $0.stage = "Waiting for Knight…" }
-        let waitDeadline = Date().addingTimeInterval(600)
-        while hermes.isRunning {
-            try? await Task.sleep(for: .seconds(1))
-            guard isCurrent(id) else { return }
-            if Date() >= waitDeadline { return finish(id, .failed("Knight is still busy. Try adding this song again later.")) }
-        }
-        guard isCurrent(id) else { return }
-
-        let conversationId = "km-\(UUID().uuidString.lowercased())"
-        update(id) { $0.conversationId = conversationId; $0.state = .working; $0.stage = "Knight is on it…" }
-        hermes.sendMessage(conversationId: conversationId, text: prompt(for: song, force: job.force),
-                           app: app, library: app.library, artwork: app.artwork, ui: ui)
-        await watchKnight(id, conversationId: conversationId, resumed: false)
     }
 
-    /// Follows Knight's run. Whatever goes wrong with the connection (suspended app, a run the server already
-    /// forgot), the library is checked before anything is reported as failed: the song usually made it.
-    private func watchKnight(_ id: UUID, conversationId: String, resumed: Bool) async {
+    /// False when the server can't be reached: the rest of the queue is tried again later.
+    private func submit(_ job: Job) async -> Bool {
+        guard let app, let client = app.client, app.activeAccount?.id == job.accountId else {
+            update(job.id) {
+                $0.state = .failed("Sign in to the intended server and add the song again.")
+                $0.stage = "Import stopped"
+            }
+            return true
+        }
+        let hermes = app.hermes
+        guard hermes.settings.isConfigured else {
+            update(job.id) { $0.state = .working; $0.stage = "Downloading on the server…" }
+            switch await YouTubeImporter.add(job.song, client: client) {
+            case .downloaded(let path):
+                confirm(job.id, expectedPath: path)
+            case .unknown:
+                confirm(job.id, failure: "The server stopped answering about this song. Add it again if it doesn't show up.")
+            case .failed(let message): finish(job.id, .failed(message))
+            }
+            return true
+        }
+
+        // Saved before it is sent: after a restart the same chat is followed, so Knight is never asked twice.
+        if let sent = job.conversationId, DeletedChats.all["\(sent).json"] != nil {
+            finish(job.id, .failed("Stopped: its Knight chat was deleted."))
+            return true
+        }
+        let conversationId = job.conversationId ?? "km-\(UUID().uuidString.lowercased())"
+        update(job.id) { $0.conversationId = conversationId; $0.state = .working; $0.stage = "Sending to Knight…" }
+        return await hermes.submitJob(conversationId: conversationId, title: "Add \(job.song.title)",
+                                      text: prompt(for: job.song, force: job.force))
+    }
+
+    /// Reads how Knight is doing with every song that was sent.
+    private func followKnight() async {
         guard let app else { return }
         let hermes = app.hermes
-        var sawRun = resumed
-        let started = Date()
-        var lastRecovery = Date.distantPast
-        var lastLibraryCheck = Date()
-        while true {
-            try? await Task.sleep(for: .seconds(1))
-            guard isCurrent(id) else { return }
-            if Date().timeIntervalSince(started) >= 600 {
-                return await confirmArrival(id, within: 90,
-                                            failure: "Knight hasn't confirmed the download yet. Open Knight to check its progress.")
-            }
-            let active = hermes.isRunning && hermes.activeConversationId == conversationId
-            if active {
-                sawRun = true
-                if let step = hermes.activeToolSteps.last {
-                    update(id) { $0.stage = step.label }
-                }
+        await hermes.recoverRunningMessages()
+        for job in jobs where job.state == .working {
+            guard isCurrent(job.id), let conversationId = job.conversationId else { continue }
+            guard let reply = hermes.store.conversation(for: conversationId)?.messages.last(where: { $0.role == .assistant }) else {
+                finish(job.id, .failed("Stopped: its Knight chat was deleted."))
                 continue
             }
-            let reply = hermes.store.conversation(for: conversationId)?.messages.last(where: { $0.role == .assistant })
-            guard let reply else {
-                if !sawRun && Date().timeIntervalSince(started) < 30 { continue }
-                return await confirmArrival(id, within: 60, failure: "Knight didn't answer")
-            }
-            // The app was in the background: the run may have finished on the server without us hearing it.
-            if reply.status == "running" {
-                update(id) { $0.stage = "Checking with Knight…" }
-                if Date().timeIntervalSince(lastRecovery) > 4 {
-                    lastRecovery = Date()
-                    await hermes.recoverRunningMessages()
+            switch reply.status {
+            case "running":
+                let stage = reply.unsent == true ? "Waiting for a connection…"
+                    : reply.runId.flatMap { hermes.jobSteps[$0]?.label } ?? "Waiting for Knight…"
+                if stage != job.stage { update(job.id) { $0.stage = stage } }
+            case "failed", "stopped":
+                // The song often made it anyway.
+                confirm(job.id, within: 60, failure: "Knight couldn't finish the import")
+            default:
+                if reply.addedTracks.isEmpty {
+                    // Nothing was added: Knight's own words say why.
+                    let answer = HermesService.notificationPreview(reply.text)
+                    confirm(job.id, within: 30, failure: answer.isEmpty ? "Knight didn't add this song" : answer)
+                } else {
+                    confirm(job.id)
                 }
-                if Date().timeIntervalSince(lastLibraryCheck) > 20 {
-                    lastLibraryCheck = Date()
-                    if await foundInLibrary(id) { return }
-                }
-                continue
             }
-
-            if reply.status == "failed" || reply.status == "stopped" {
-                // A dropped stream (e.g. a 404 for a run the server already finished) also ends up "failed".
-                return await confirmArrival(id, within: 60, failure: "Knight couldn't finish the import")
-            }
-            await confirmArrival(id)
-            return
         }
     }
 
     private func isCurrent(_ id: UUID) -> Bool {
         guard !Task.isCancelled, let job = job(id), !job.isFinished else { return false }
         return app?.activeAccount?.id == job.accountId
-    }
-
-    /// One incremental sync and a lookup, without starting a scan or waiting.
-    private func foundInLibrary(_ id: UUID) async -> Bool {
-        guard isCurrent(id), let app, let job = job(id), let database = app.database else { return false }
-        await app.refresh(force: false)
-        guard isCurrent(id),
-              let song = try? await ImportedSongMatcher.find(job.song, in: database, excluding: job.existingSongIds,
-                                                            expectedPath: nil) else { return false }
-        arrived(id, song: song)
-        return true
     }
 
     private func arrived(_ id: UUID, song: Song) {
@@ -415,44 +406,65 @@ final class NavidromeImportCenter {
         finish(id, .done)
     }
 
-    private func confirmArrival(_ id: UUID, expectedPath: String? = nil, within seconds: TimeInterval = 180,
-                                failure: String = "The song hasn't appeared in your library yet. Check Navidrome's scan and try again.") async {
-        guard isCurrent(id), let app, let job = job(id), let database = app.database else { return }
-        update(id) { $0.state = .importing; $0.stage = "Scanning your library…" }
-        do {
-            try await app.client?.startScan(fullScan: false)
-        } catch {
-            Log.sync.warning("Import scan request failed: \(error.localizedDescription)")
+    /// Knight is done with a song: from now on it is looked for in the library.
+    private func confirm(_ id: UUID, expectedPath: String? = nil, within seconds: TimeInterval = 180,
+                         failure: String = "The song hasn't appeared in your library yet. Check Navidrome's scan and try again.") {
+        update(id) {
+            $0.state = .importing
+            $0.stage = "Scanning your library…"
+            $0.expectedPath = expectedPath
+            $0.deadline = Date().addingTimeInterval(seconds)
+            $0.failure = failure
         }
+        needsScan = true
+    }
 
-        let deadline = Date().addingTimeInterval(seconds)
-        var attempt = 0
-        while isCurrent(id), Date() < deadline {
-            // A full pass also covers servers whose scan token doesn't change. Other polls use incremental sync.
-            await app.refresh(force: attempt % 6 == 0)
-            guard isCurrent(id) else { return }
+    /// One look at the library for every song Knight is done with. A song is only given up after a look past its
+    /// deadline, so time spent suspended never counts against it.
+    private func confirmArrivals() async {
+        guard let app, let database = app.database, Date().timeIntervalSince(lastLook) >= 5 else { return }
+        if needsScan {
+            needsScan = false
             do {
-                if let song = try await ImportedSongMatcher.find(job.song, in: database,
-                                                               excluding: job.existingSongIds, expectedPath: expectedPath) {
-                    guard isCurrent(id) else { return }
-                    arrived(id, song: song)
-                    return
+                try await app.client?.startScan(fullScan: false)
+            } catch {
+                Log.sync.warning("Import scan request failed: \(error.localizedDescription)")
+            }
+        }
+        // A full pass also covers servers whose scan token doesn't change. Other looks use incremental sync.
+        let looked = await app.refresh(force: looks % 6 == 0)
+        looks += 1
+        lastLook = Date()
+        for job in jobs where job.state == .importing {
+            guard isCurrent(job.id) else { continue }
+            do {
+                if let song = try await ImportedSongMatcher.find(job.song, in: database, excluding: job.existingSongIds,
+                                                                 expectedPath: job.expectedPath) {
+                    guard isCurrent(job.id) else { continue }
+                    arrived(job.id, song: song)
+                    continue
                 }
             } catch {
                 Log.database.warning("Confirming import failed: \(error.localizedDescription)")
             }
-            update(id) { $0.stage = "Waiting for the song to appear…" }
-            attempt += 1
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            if Date() >= job.deadline, looked || job.missedLooks >= 20 {
+                finish(job.id, .failed(job.failure))
+            } else {
+                update(job.id) {
+                    $0.stage = "Waiting for the song to appear…"
+                    if !looked { $0.missedLooks += 1 }
+                }
+            }
         }
-        guard isCurrent(id) else { return }
-        finish(id, .failed(failure))
     }
 
     private func finish(_ id: UUID, _ state: Job.State) {
         guard isCurrent(id), let job = job(id) else { return }
         if case .done = state, job.importedSong == nil { return }
         let title = job.song.title
+        // A playlist gets one notification that counts up, not one per song.
+        let batch = jobs.filter { $0.baselineID == job.baselineID }
+        let inBatch = batch.count > 1
         update(id) {
             $0.state = state
             if case .done = state { $0.stage = "Added to your library" }
@@ -468,8 +480,10 @@ final class NavidromeImportCenter {
                     info[AppNotifications.Key.songId] = songId
                     info[AppNotifications.Key.route] = "play-song:\(songId)"
                 }
+                let added = batch.filter { $0.state == .done }.count + 1
                 AppNotifications.shared.post(
-                    .imports, id: "import.\(id.uuidString)", title: "Added to your library",
+                    .imports, id: "import.\(inBatch ? job.baselineID.uuidString : id.uuidString)",
+                    title: inBatch ? "\(added) of \(batch.count) songs added" : "Added to your library",
                     body: [title, job.song.artist].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "),
                     category: AppNotifications.Category.song, info: info, thread: "imports")
             }
@@ -481,9 +495,11 @@ final class NavidromeImportCenter {
             Haptics.error()
             Log.api.warning("Navidrome import of \(title) failed: \(message)")
             ui?.showToast(message)
+            let missed = batch.filter { if case .failed = $0.state { true } else { false } }.count + 1
             AppNotifications.shared.post(
-                .imports, id: "import.\(id.uuidString)", title: "Couldn't add \u{201C}\(title)\u{201D}",
-                body: message, category: AppNotifications.Category.failure,
+                .imports, id: "import.failed.\(inBatch ? job.baselineID.uuidString : id.uuidString)",
+                title: inBatch && missed > 1 ? "Couldn't add \(missed) songs" : "Couldn't add \u{201C}\(title)\u{201D}",
+                body: inBatch && missed > 1 ? "Last one: \(title). \(message)" : message, category: AppNotifications.Category.failure,
                 info: job.conversationId.map { [AppNotifications.Key.route: "knight:\($0)"] } ?? [:], thread: "imports")
         default:
             break

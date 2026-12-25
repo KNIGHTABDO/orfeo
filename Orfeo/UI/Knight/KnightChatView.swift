@@ -166,6 +166,7 @@ struct KnightChatView: View {
             if AppNotifications.shared.visibleConversationId == conversationId {
                 AppNotifications.shared.visibleConversationId = nil
             }
+            hermes.stopWatchingJob(in: conversationId)
             dictation.stop()
             if resumeAfterDictation { player.resume(); resumeAfterDictation = false }
             newChatId = "km-\(UUID().uuidString.lowercased())"
@@ -467,7 +468,8 @@ struct KnightChatView: View {
                     .foregroundStyle(Theme.secondaryLabel)
                     .lineLimit(1)
 
-                if hermes.importStatus[message.id] == "Not found yet" {
+                // No status after a relaunch means nothing is watching: offer to check, don't spin forever.
+                if hermes.importStatus[message.id] == nil || hermes.importStatus[message.id] == "Not found yet" {
                     HStack(spacing: 8) {
                         Text("Not found yet")
                             .font(.system(size: 12))

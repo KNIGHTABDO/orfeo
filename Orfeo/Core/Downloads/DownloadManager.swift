@@ -36,19 +36,19 @@ final class DownloadManager {
     static let maxTransientRetries = 4
 
     /// songId -> status. Read `status(for:)` in views.
-    private(set) var statuses: [String: DownloadStatus] = [:]
+    @ObservationIgnored private(set) var statuses = DownloadStatusTable()
 
     var completedBytes: Int {
-        statuses.values.filter { $0.state == .completed }.reduce(0) { $0 + $1.bytes }
+        statuses.settled.values.filter { $0.state == .completed }.reduce(0) { $0 + $1.bytes }
     }
-    var completedCount: Int { statuses.values.filter { $0.state == .completed }.count }
+    var completedCount: Int { statuses.settled.values.filter { $0.state == .completed }.count }
     var downloadedSongIds: Set<String> {
-        Set(statuses.filter { $0.value.state == .completed }.map(\.key))
+        Set(statuses.settled.filter { $0.value.state == .completed }.map(\.key))
     }
 
     /// Downloaded plus still queued or in flight: what this device means to keep offline.
     var wantedSongIds: Set<String> {
-        Set(statuses.filter { [.completed, .queued, .downloading, .needsRetry].contains($0.value.state) }.map(\.key))
+        Set(statuses.settled.filter { [.completed, .queued, .downloading, .needsRetry].contains($0.value.state) }.map(\.key))
     }
 
     let directory: URL
@@ -208,7 +208,7 @@ final class DownloadManager {
             await recoverTransfers(ownerId: ownerId.uuidString, epoch: epoch)
             guard self.configurationEpoch == epoch, self.ownerId == ownerId.uuidString else { return }
             // Once per launch: a download that fails again stays failed until the next launch.
-            if !services.isOffline, statuses.values.contains(where: { $0.state == .failed }) {
+            if !services.isOffline, statuses.all.values.contains(where: { $0.state == .failed }) {
                 retryFailed(automatic: true)
             }
         }
@@ -242,12 +242,12 @@ final class DownloadManager {
 
     // MARK: Queries
 
-    func status(for songId: String) -> DownloadStatus? { statuses[songId] }
+    func status(for songId: String) -> DownloadStatus? { statuses.status(for: songId) }
 
-    func isDownloaded(_ songId: String) -> Bool { statuses[songId]?.state == .completed }
+    func isDownloaded(_ songId: String) -> Bool { statuses.state(for: songId) == .completed }
 
     func localFileURL(for songId: String) -> URL? {
-        guard statuses[songId]?.state == .completed, let rel = paths[songId] else { return nil }
+        guard statuses.state(for: songId) == .completed, let rel = paths[songId] else { return nil }
         return directory.appendingPathComponent(rel)
     }
 
@@ -395,7 +395,7 @@ final class DownloadManager {
     func retryFailed(includeLegacy: Bool = false, automatic: Bool = false) {
         guard let database, let ownerId else { return }
         let epoch = configurationEpoch
-        let ids = statuses.compactMap { id, status -> String? in
+        let ids = statuses.all.compactMap { id, status -> String? in
             if automatic, status.state == .failed, Self.isPermanentFailure(status.errorMessage) { return nil }
             return status.state == .failed || (includeLegacy && status.state == .needsRetry) ? id : nil
         }
@@ -422,7 +422,7 @@ final class DownloadManager {
     }
 
     func deleteAll() {
-        remove(Array(statuses.keys))
+        remove(Array(statuses.all.keys))
     }
 
     /// Retries one failed or legacy download on demand.
@@ -548,7 +548,7 @@ final class DownloadManager {
 
     private func markRecoveryBlocked(ownerId: String, epoch: UInt64) {
         guard self.ownerId == ownerId, configurationEpoch == epoch else { return }
-        let blockedIds = statuses.compactMap { id, status in
+        let blockedIds = statuses.all.compactMap { id, status in
             status.state == .queued || status.state == .downloading ? id : nil
         }
         for id in blockedIds {

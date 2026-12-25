@@ -49,6 +49,15 @@ class WorkerScriptsTests(unittest.TestCase):
         x264 = ["-c:v", "libx264", "-preset", "fast", "-crf", "20"]
         self.assertEqual(w.encoder_args_for_gpu(x264, 0), x264)
 
+    def test_quiet_owner_stops_the_worker(self):
+        w = _load("orfeo_colab_worker_beat_test", COLAB_WORKER)
+        orphaned = w.threading.Event()
+        with mock.patch.object(w, "BEAT_GONE", 0.2), mock.patch.object(w, "BEAT_GRACE", 0), \
+                mock.patch.object(w, "api", return_value={"age": None}), mock.patch.object(w.os, "_exit") as end:
+            w.watch_owner(orphaned, poll=0.05)
+        self.assertTrue(orphaned.is_set())
+        end.assert_called_once_with(3)
+
     def test_scene_html_etag_cache(self):
         w = _load("orfeo_colab_worker_cache_test", COLAB_WORKER)
         cache = {"etag": None, "body": None}

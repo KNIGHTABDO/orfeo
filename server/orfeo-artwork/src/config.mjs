@@ -1,4 +1,5 @@
-// All settings in one place. Env vars win, then ~/.config/orfeo-artwork/config.json, then these defaults.
+// All settings in one place. Env vars win, then ~/.config/orfeo-artwork/config.json, then these defaults. The
+// settings the API can change are the exception: what was saved there wins, or a restart would undo it.
 // The defaults are the decisions written down in README.md ("Defaults").
 import fs from 'node:fs';
 import os from 'node:os';
@@ -38,7 +39,7 @@ const DEFAULTS = {
 
   flowMaxCreditsPerLayer: 10,
   flowDailyCreditCap: 0,         // 0 = no cap (the user said no daily cap)
-  googleAccounts: ['abdo.knight7@gmail.com'],  // tried first; every other kapi account follows
+  googleAccounts: [],            // tried first (set it in config.json); every other kapi account follows
   providerDownMinutes: 60,
   quotaCooldownMinutes: 360,
   uiErrorsBeforeDown: 3,
@@ -95,7 +96,8 @@ function fromEnv() {
   return out;
 }
 
-export const config = { ...DEFAULTS, ...readFile(), ...fromEnv() };
+const file = readFile();
+export const config = { ...DEFAULTS, ...file, ...fromEnv() };
 config.maxTabs = Math.min(4, Math.max(1, config.maxTabs | 0));
 
 /** Settings the API may change at runtime; saved back to config.json. */
@@ -103,6 +105,9 @@ export const MUTABLE = ['autoscan', 'maxTabs', 'pauseOnBattery', 'cpuPausePercen
   'nightEnd', 'flowMaxCreditsPerLayer', 'flowDailyCreditCap', 'planWaitMinutes', 'chatgpt', 'autoPublish', 'director',
   'critic', 'criticPassScore', 'renderer', 'colabAuto', 'colabParallel', 'colabIdleMinutes',
   'workerConcurrency', 'appleScanConcurrency', 'criticSkipDeadLlm'];
+
+for (const k of MUTABLE) if (typeof file[k] === typeof DEFAULTS[k]) config[k] = file[k];
+config.maxTabs = Math.min(4, Math.max(1, config.maxTabs | 0));
 
 export function updateConfig(changes) {
   const saved = readFile();

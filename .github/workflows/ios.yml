@@ -117,6 +117,7 @@ jobs:
             archive > archive.log 2>&1 || { grep -E "error:" archive.log | sort -u | head -40; tail -20 archive.log; exit 1; }
           mkdir -p Payload
           cp -R build/Orfeo.xcarchive/Products/Applications/Orfeo.app Payload/
+          scripts/thin-frameworks.sh Payload/Orfeo.app
           # Embed entitlements via ad-hoc signature so SideStore/SideSign reads LC_CODE_SIGNATURE
           # and provisions App Groups (`group.com.knightabdo.knightmusic.<TEAMID>`) on Free Apple IDs.
           codesign --force --sign - --entitlements OrfeoWidgets/OrfeoWidgets.entitlements Payload/Orfeo.app/PlugIns/OrfeoWidgets.appex
